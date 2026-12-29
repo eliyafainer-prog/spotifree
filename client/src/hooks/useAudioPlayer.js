@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { getPlayableAudioUrl, fetchDirectStreamUrl, prefetchNextTracks, resolveTrack, getCachedTrackResolution, searchTracks, sniffAudioBlobMime } from '../services/api';
+import { getPlayableAudioUrl, prefetchNextTracks, resolveTrack, getCachedTrackResolution, searchTracks, sniffAudioBlobMime } from '../services/api';
 import { addRecentTrack, updateTrackInPlaylists, isSameTrack, getLastPlaybackState, saveLastPlaybackState } from '../services/storage';
 import { getOfflineTrack, revokeOfflineObjectUrl, deleteOfflineTrack, isOfflineTrackCachedSync, saveTrackOffline } from '../services/offlineStorage';
+import { updateNativePlayback } from '../services/nativeAudio';
 
 // Fisher-Yates shuffle helper: produces a non-repeating permutation of indices
 function generateShuffledDeck(length, startingIndex = -1) {
@@ -286,53 +287,23 @@ export function useAudioPlayer() {
           return;
         }
         if (attempt === 3) {
-          // Retry 3: Try direct stream URL on native <audio> to preserve background playback
-          fetchDirectStreamUrl(currentTrackRef.current).then(directUrl => {
-            if (
-              playSessionIdRef.current !== activeSession ||
-              userPausedRef.current ||
-              isOfflinePlaybackRef.current ||
-              (audioRef.current?.getAttribute('src') || '').startsWith('blob:')
-            ) {
-              return;
-            }
-            if (directUrl && audioRef.current && activeEngineRef.current === 'audio') {
-              audioRef.current.src = directUrl;
-              audioRef.current.load();
-              audioRef.current.play().catch(() => {});
-            } else if (
-              !isOfflinePlaybackRef.current &&
-              currentTrackRef.current?.streamableId &&
-              /^[a-zA-Z0-9_-]{11}$/.test(currentTrackRef.current.streamableId) &&
-              typeof playViaYouTubePlayerRef.current === 'function' &&
-              typeof navigator !== 'undefined' &&
-              navigator.onLine
-            ) {
-              console.log('Failing over to client YouTube player for reliable playback...');
-              playViaYouTubePlayerRef.current(currentTrackRef.current);
-            } else {
-              setIsLoading(false);
-              setIsPlaying(false);
-              setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
-            }
-          }).catch(() => {
-            if (playSessionIdRef.current !== activeSession || userPausedRef.current) return;
-            if (
-              !isOfflinePlaybackRef.current &&
-              currentTrackRef.current?.streamableId &&
-              /^[a-zA-Z0-9_-]{11}$/.test(currentTrackRef.current.streamableId) &&
-              typeof playViaYouTubePlayerRef.current === 'function' &&
-              typeof navigator !== 'undefined' &&
-              navigator.onLine
-            ) {
-              console.log('Failing over to client YouTube player for reliable playback...');
-              playViaYouTubePlayerRef.current(currentTrackRef.current);
-            } else {
-              setIsLoading(false);
-              setIsPlaying(false);
-              setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
-            }
-          });
+          // Retry 3: Server-extracted googlevideo URLs are IP-bound to the server, so never load them directly
+          // in a remote browser (causes 403). Fail over cleanly to YouTube IFrame player when online.
+          if (
+            !isOfflinePlaybackRef.current &&
+            currentTrackRef.current?.streamableId &&
+            /^[a-zA-Z0-9_-]{11}$/.test(currentTrackRef.current.streamableId) &&
+            typeof playViaYouTubePlayerRef.current === 'function' &&
+            typeof navigator !== 'undefined' &&
+            navigator.onLine
+          ) {
+            console.log('Failing over to client YouTube player for reliable playback...');
+            playViaYouTubePlayerRef.current(currentTrackRef.current);
+          } else {
+            setIsLoading(false);
+            setIsPlaying(false);
+            setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
+          }
           return;
         }
       }

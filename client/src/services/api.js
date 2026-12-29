@@ -151,23 +151,25 @@ async function fetchWithFailover(apiPath, options = {}) {
   }
 
   // Dev environment fallback
-  if (typeof window !== 'undefined' && window.location.origin?.includes('localhost:5173')) {
+  const pageOrigin = (typeof window !== 'undefined' && window.location?.origin) ? window.location.origin.replace(/\/+$/, '') : '';
+  if (pageOrigin.includes('localhost:5173')) {
     serverCandidates.push('http://localhost:5050');
   }
 
-  // Always make cloud fallback available
-  if (currentBase !== DEFAULT_SERVERS.cloud) {
+  // Only add cloud fallback when not already targeting the exact same cloud origin
+  const alreadyOnCloud = currentBase === DEFAULT_SERVERS.cloud || (currentBase === '' && pageOrigin === DEFAULT_SERVERS.cloud);
+  if (!alreadyOnCloud) {
     serverCandidates.push(DEFAULT_SERVERS.cloud);
   }
 
   const uniqueServers = [...new Set(serverCandidates)];
   if (uniqueServers.length === 0) uniqueServers.push('');
 
-  // 1. Try primary server first with generous 16s timeout for Render cold-starts
+  // 1. Try primary server first with generous 20s timeout for Render cold-starts
   const primarySrv = uniqueServers[0];
   const primaryUrl = primarySrv ? `${primarySrv}${apiPath}` : apiPath;
   const primaryController = new AbortController();
-  const primaryTimer = setTimeout(() => primaryController.abort(), 16000);
+  const primaryTimer = setTimeout(() => primaryController.abort(), 20000);
   const primarySignal = options.signal || primaryController.signal;
 
   try {
@@ -176,14 +178,22 @@ async function fetchWithFailover(apiPath, options = {}) {
     if (res.ok) {
       return res;
     }
+    // Never retry client errors (4xx) or rate-limit responses against the same server
+    if (res.status >= 400 && res.status < 500 && uniqueServers.length <= 1) {
+      return res;
+    }
   } catch (primaryErr) {
     clearTimeout(primaryTimer);
+    // If caller explicitly aborted (e.g. user kept typing in search), stop immediately!
+    if (options.signal?.aborted) {
+      throw primaryErr;
+    }
     // Primary failed or timed out, proceed to failover candidates
   }
 
   // 2. Fallback candidates
   let fallbackServers = uniqueServers.slice(1);
-  if (fallbackServers.length === 0 && primarySrv !== DEFAULT_SERVERS.cloud) {
+  if (fallbackServers.length === 0 && !alreadyOnCloud) {
     fallbackServers = [DEFAULT_SERVERS.cloud];
   }
 
@@ -231,7 +241,7 @@ const clientResolveCache = new Map();
 /**
  * Search tracks with client-side caching & instant failover
  */
-export async function searchTracks(query, limit = 60) {
+export async function searchTracks(query, limit = 60, signal = undefined) {
   if (!query || !query.trim()) return [];
   const key = `${query.trim().toLowerCase()}:::${limit}`;
 
@@ -239,7 +249,10 @@ export async function searchTracks(query, limit = 60) {
     return clientSearchCache.get(key);
   }
 
-  const res = await fetchWithFailover(`/api/search?q=${encodeURIComponent(query.trim())}&limit=${limit}`);
+  const res = await fetchWithFailover(
+    `/api/search?q=${encodeURIComponent(query.trim())}&limit=${limit}`,
+    signal ? { signal } : {}
+  );
   if (!res.ok) throw new Error('חיפוש שירים נכשל');
   const data = await res.json();
   const tracks = data.tracks || [];
@@ -555,8 +568,8 @@ export async function downloadTrackAudioBlob(track, onProgress = null) {
         }
       }
 
-      if (rawBlob.size < 10000) {
-        throw new Error('קובץ שמע קטן מדי');
+      if (rawBlob.size < 50 * 1024) {
+        throw new Error('קובץ שמע קטן מדי (מתחת ל-50KB)');
       }
 
       // Sniff true magic bytes to assign exact audio/mpeg vs audio/mp4

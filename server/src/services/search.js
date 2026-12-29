@@ -1,6 +1,10 @@
 const axios = require('axios');
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 const yts = require('yt-search');
+
+const HOME_CATALOG_CACHE_FILE = path.join(__dirname, '../../cache/home_catalog.json');
 
 // Shared HTTP Keep-Alive Agent to eliminate TCP/TLS handshake latency for search requests
 const httpsAgent = new https.Agent({
@@ -93,11 +97,13 @@ const UNWANTED_KEYWORDS = [
   'dance studio', 'just dance', 'סטודיו לריקוד', 'הדרכת ריקוד', 'כוריאוגרפיה', 'choreography',
   'פודקאסט', 'podcast', 'ראיון', 'interview', 'מאחורי הקלעים', 'הצצה ל', 'פרק ', 'סרטון',
   'חדשות', 'כתבה', 'מספיד', 'הסכת', 'דוקו', 'documentary', 'שיעור', 'מדריך', 'באטל', 'battle',
-  'סט להיטים', 'אוסף הלהיטים', 'ברצף', 'שעה של', 'חצי שעה', 'full album'
+  'סט להיטים', 'אוסף הלהיטים', 'ברצף', 'שעה של', 'חצי שעה', 'full album',
+  '10 minutes', '1 hour', '10 hours', '10 minute', 'extended version', 'looped'
 ];
 
 const SECONDARY_REMIX_KEYWORDS = [
-  'remix', 'רימיקס', 'רמיקס', 'redrum', 'mashup', 'מאשאפ', 'משאפ', 'אדיט', 'edit'
+  'remix', 'רימיקס', 'רמיקס', 'redrum', 'mashup', 'מאשאפ', 'משאפ', 'אדיט', 'edit',
+  '(live', '[live', 'live at', 'לייב', 'בהופעה'
 ];
 
 /**
@@ -598,10 +604,54 @@ async function searchTracks(query, limit = 50) {
   return results;
 }
 
-// Cached rich home catalog (refreshes every 30 minutes)
+// Cached rich home catalog (refreshes every 30 minutes, backed by disk cache + in-flight dedup)
 let cachedHomeCatalog = null;
 let cachedHomeCatalogTime = 0;
+let homeCatalogInFlight = null;
 const HOME_CATALOG_TTL = 1000 * 60 * 30;
+
+// Load persisted home catalog on boot for instant 0ms response even right after Render wake-up
+try {
+  if (fs.existsSync(HOME_CATALOG_CACHE_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(HOME_CATALOG_CACHE_FILE, 'utf8'));
+    if (raw && Array.isArray(raw.tracks) && raw.tracks.length > 0 && Array.isArray(raw.sections)) {
+      cachedHomeCatalog = { tracks: raw.tracks, sections: raw.sections };
+      cachedHomeCatalogTime = Number(raw.timestamp) || 0;
+    }
+  }
+} catch (e) {}
+
+async function saveHomeCatalogToDisk(catalog) {
+  try {
+    const dir = path.dirname(HOME_CATALOG_CACHE_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    await fs.promises.writeFile(
+      HOME_CATALOG_CACHE_FILE,
+      JSON.stringify({ timestamp: Date.now(), tracks: catalog.tracks, sections: catalog.sections }),
+      'utf8'
+    );
+  } catch (e) {}
+}
+
+/**
+ * Concurrency-limited async runner to keep Render 512MB RAM / shared CPU fast and OOM-free
+ */
+async function mapWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const worker = async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      try {
+        results[idx] = await fn(items[idx], idx);
+      } catch (e) {
+        results[idx] = null;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  return results;
+}
 
 const CATALOG_SECTION_DEFS = [
   {
@@ -727,79 +777,105 @@ const CATALOG_SECTION_DEFS = [
 ];
 
 /**
- * Build rich multi-section catalog & expanded trending tracks (300+ tracks across live charts & 12 genres)
+ * Build rich multi-section catalog & trending tracks with low RAM footprint (<25MB, max 3 concurrent requests, 0 yt-search scrapers)
  */
+async function buildHomeCatalogFresh() {
+  if (homeCatalogInFlight) {
+    return homeCatalogInFlight;
+  }
+
+  homeCatalogInFlight = (async () => {
+    const liveChartSections = [];
+
+    // 1. Official YouTube Israeli & Global Live Charts (fast Keep-Alive JSON APIs only, zero yt-search scrapers)
+    const [ilYtm, ilInner, glYtm, glInner] = await Promise.all([
+      searchYouTubeMusic('מצעד ישראל הרשמי להיטים', 20).catch(() => []),
+      searchInnerTube('להיטי ישראל 2026 רשמי', 20, false).catch(() => []),
+      searchYouTubeMusic('Global Top Hits 2026', 20).catch(() => []),
+      searchInnerTube('Top 50 Global Hits Official', 20, false).catch(() => [])
+    ]);
+
+    const israelChartTracks = mergeAndDeduplicateTracks([ilYtm, ilInner], 24);
+    const globalChartTracks = mergeAndDeduplicateTracks([glYtm, glInner], 24);
+
+    if (israelChartTracks.length > 0) {
+      liveChartSections.push({
+        id: 'israel_official_chart',
+        title: 'מצעד ישראל הרשמי — Top Charts',
+        subtitle: 'השירים הכי מושמעים בישראל ברגע זה (בזמן אמת מיוטיוב)',
+        tracks: israelChartTracks
+      });
+    }
+
+    if (globalChartTracks.length > 0) {
+      liveChartSections.push({
+        id: 'global_top_chart',
+        title: 'המצעד העולמי — Global Top 50',
+        subtitle: 'הלהיטים הגדולים ביותר בעולם כרגע (בזמן אמת מיוטיוב)',
+        tracks: globalChartTracks
+      });
+    }
+
+    // 2. Fetch curated genre & mood shelves with strict concurrency cap (3 at a time)
+    // Uses 1 fast InnerTube + 1 YouTube Music call per shelf (total ~24 lightweight Keep-Alive calls, ~1.5s total)
+    const genreSections = await mapWithConcurrency(CATALOG_SECTION_DEFS, 3, async (def) => {
+      const primaryQuery = def.queries[0];
+      const secondaryQuery = def.queries[1] || primaryQuery;
+      const [ytm, yt] = await Promise.all([
+        searchYouTubeMusic(primaryQuery, 15).catch(() => []),
+        searchInnerTube(secondaryQuery, 18, false).catch(() => [])
+      ]);
+      const tracks = mergeAndDeduplicateTracks([ytm, yt], 20);
+      return {
+        id: def.id,
+        title: def.title,
+        subtitle: def.subtitle,
+        tracks
+      };
+    });
+
+    const allSections = [...liveChartSections, ...genreSections.filter(Boolean)].filter(s => s.tracks && s.tracks.length > 0);
+    const allTrending = mergeAndDeduplicateTracks(allSections.map(s => s.tracks), 80);
+
+    if (allTrending.length > 0) {
+      cachedHomeCatalog = {
+        tracks: allTrending,
+        sections: allSections
+      };
+      cachedHomeCatalogTime = Date.now();
+      saveHomeCatalogToDisk(cachedHomeCatalog);
+    }
+
+    return cachedHomeCatalog || { tracks: [], sections: [] };
+  })();
+
+  try {
+    return await homeCatalogInFlight;
+  } finally {
+    homeCatalogInFlight = null;
+  }
+}
+
 async function getHomeCatalog() {
-  if (cachedHomeCatalog && (Date.now() - cachedHomeCatalogTime < HOME_CATALOG_TTL)) {
+  const isFresh = cachedHomeCatalog && (Date.now() - cachedHomeCatalogTime < HOME_CATALOG_TTL);
+  if (isFresh) {
     return cachedHomeCatalog;
   }
 
-  const liveChartSections = [];
-
-  // 1. Official YouTube Israeli & Global Live Charts (Direct 11-char video IDs for instant playback)
-  const [israelChartTracks, globalChartTracks] = await Promise.all([
-    Promise.all([
-      searchYouTubeMusic('מצעד ישראל הרשמי להיטים', 20),
-      searchInnerTube('להיטי ישראל 2026 רשמי', 25, false),
-      searchYts('מצעד ישראל 2026', 15)
-    ]).then(([ytm, yt, ytsR]) => mergeAndDeduplicateTracks([ytm, yt, ytsR], 25)),
-
-    Promise.all([
-      searchYouTubeMusic('Global Top Hits 2026', 20),
-      searchInnerTube('Top 50 Global Hits Official', 25, false),
-      searchYts('Billboard Hot 100 2026', 15)
-    ]).then(([ytm, yt, ytsR]) => mergeAndDeduplicateTracks([ytm, yt, ytsR], 25))
-  ]);
-
-  if (israelChartTracks.length > 0) {
-    liveChartSections.push({
-      id: 'israel_official_chart',
-      title: 'מצעד ישראל הרשמי — Top Charts',
-      subtitle: 'השירים הכי מושמעים בישראל ברגע זה (בזמן אמת מיוטיוב)',
-      tracks: israelChartTracks
-    });
+  // Stale-while-revalidate: serve existing cached catalog instantly in 0ms while refreshing in background
+  if (cachedHomeCatalog && cachedHomeCatalog.tracks.length > 0) {
+    buildHomeCatalogFresh().catch(() => {});
+    return cachedHomeCatalog;
   }
 
-  if (globalChartTracks.length > 0) {
-    liveChartSections.push({
-      id: 'global_top_chart',
-      title: 'המצעד העולמי — Global Top 50',
-      subtitle: 'הלהיטים הגדולים ביותר בעולם כרגע (בזמן אמת מיוטיוב)',
-      tracks: globalChartTracks
-    });
+  return await buildHomeCatalogFresh();
+}
+
+function warmHomeCatalog() {
+  const isFresh = cachedHomeCatalog && (Date.now() - cachedHomeCatalogTime < HOME_CATALOG_TTL);
+  if (!isFresh) {
+    buildHomeCatalogFresh().catch(() => {});
   }
-
-  // 2. Fetch curated genre and mood shelves (Pure YouTube)
-  const sectionPromises = CATALOG_SECTION_DEFS.map(async (def) => {
-    const queryLists = await Promise.all(
-      def.queries.map(q =>
-        Promise.all([
-          searchYouTubeMusic(q, 15),
-          searchInnerTube(q, 20, false),
-          searchYts(q, 10)
-        ]).then(([ytm, yt, ytsR]) => mergeAndDeduplicateTracks([ytm, yt, ytsR], 25))
-      )
-    );
-    const tracks = mergeAndDeduplicateTracks(queryLists, 28);
-    return {
-      id: def.id,
-      title: def.title,
-      subtitle: def.subtitle,
-      tracks
-    };
-  });
-
-  const genreSections = await Promise.all(sectionPromises);
-  const allSections = [...liveChartSections, ...genreSections].filter(s => s.tracks && s.tracks.length > 0);
-  const allTrending = mergeAndDeduplicateTracks(allSections.map(s => s.tracks), 100);
-
-  cachedHomeCatalog = {
-    tracks: allTrending,
-    sections: allSections
-  };
-  cachedHomeCatalogTime = Date.now();
-
-  return cachedHomeCatalog;
 }
 
 /**
@@ -814,6 +890,7 @@ module.exports = {
   searchTracks,
   getTrendingTracks,
   getHomeCatalog,
+  warmHomeCatalog,
   cleanTitle,
   formatYouTubeMetadata,
   searchInnerTube,

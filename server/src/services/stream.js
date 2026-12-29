@@ -113,6 +113,7 @@ async function extractYoutubeYtDlp(videoId) {
       '-m', 'yt_dlp',
       '-g',
       '-f', '140/ba[protocol^=http][ext=m4a]/ba[protocol^=http]/ba/best',
+      '--extractor-args', 'youtube:player_client=android,web',
       '--no-warnings',
       '--no-playlist',
       '--socket-timeout', '5',
@@ -183,39 +184,74 @@ const INVIDIOUS_INSTANCES = [
   'https://invidious.nerdvpn.de'
 ];
 
+const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+
 let cachedYtVisitorId = null;
 let cachedYtVisitorExp = 0;
+let visitorIdInFlight = null;
 
-async function getYoutubeVisitorId() {
-  if (cachedYtVisitorId && cachedYtVisitorExp > Date.now()) {
+async function getYoutubeVisitorId(forceRefresh = false) {
+  if (!forceRefresh && cachedYtVisitorId && cachedYtVisitorExp > Date.now()) {
     return cachedYtVisitorId;
   }
+  if (!forceRefresh && visitorIdInFlight) {
+    return visitorIdInFlight;
+  }
+
+  visitorIdInFlight = (async () => {
+    try {
+      const r = await axios.get('https://www.youtube.com/sw.js_data', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        timeout: 4000,
+        httpsAgent
+      });
+      const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+      const m = raw.match(/Cgt[a-zA-Z0-9_-]+|Cg[a-zA-Z0-9_%-]+/);
+      if (m && m[0]) {
+        cachedYtVisitorId = m[0];
+        cachedYtVisitorExp = Date.now() + 25 * 60 * 1000;
+        return cachedYtVisitorId;
+      }
+    } catch (e) {}
+
+    // Secondary fallback: official InnerTube visitor_id endpoint
+    try {
+      const r2 = await axios.post(
+        'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
+        { context: { client: { clientName: 'WEB', clientVersion: '2.20240101.00.00', hl: 'en' } } },
+        {
+          headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+          timeout: 3500,
+          httpsAgent
+        }
+      );
+      const v = r2.data?.responseContext?.visitorData;
+      if (v) {
+        cachedYtVisitorId = v;
+        cachedYtVisitorExp = Date.now() + 25 * 60 * 1000;
+        return cachedYtVisitorId;
+      }
+    } catch (e) {}
+
+    return cachedYtVisitorId || null;
+  })();
+
   try {
-    const r = await axios.get('https://www.youtube.com/sw.js_data', {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-      timeout: 2500,
-      httpsAgent
-    });
-    const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
-    const m = raw.match(/Cgt[a-zA-Z0-9_-]+|Cg[a-zA-Z0-9_%-]+/);
-    if (m && m[0]) {
-      cachedYtVisitorId = m[0];
-      cachedYtVisitorExp = Date.now() + 25 * 60 * 1000;
-      return cachedYtVisitorId;
-    }
-  } catch (e) {}
-  return null;
+    return await visitorIdInFlight;
+  } finally {
+    visitorIdInFlight = null;
+  }
 }
 
 /**
- * Pure-Node.js Official YouTube Studio Audio Extractor via VISIONOS 1.02 InnerTube API (~220ms, 0 child processes!)
+ * Pure-Node.js Official YouTube Studio Audio Extractor via VISIONOS 1.02 InnerTube API (~180ms, 0 child processes!)
  * Returns direct audio/mp4 (itag=140 AAC) studio stream URL from YouTube's CDN.
  */
-async function extractYoutubeDirectVisionOs(videoId, meta = {}) {
+async function extractYoutubeDirectVisionOs(videoId, meta = {}, _isRetry = false) {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
 
   try {
-    const visitorId = await getYoutubeVisitorId();
+    const visitorId = await getYoutubeVisitorId(_isRetry);
     const res = await axios.post(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
       {
@@ -225,7 +261,7 @@ async function extractYoutubeDirectVisionOs(videoId, meta = {}) {
             clientVersion: '1.02',
             deviceMake: 'Apple',
             deviceModel: 'RealityDevice17,1',
-            userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+            userAgent: VISIONOS_UA,
             osName: 'visionOS',
             osVersion: '26.5.23O471',
             hl: 'en',
@@ -246,18 +282,25 @@ async function extractYoutubeDirectVisionOs(videoId, meta = {}) {
       {
         headers: {
           'Content-Type': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+          'User-Agent': VISIONOS_UA,
           'X-Youtube-Client-Name': '101',
           'X-Youtube-Client-Version': '1.02',
           'Origin': 'https://www.youtube.com',
           ...(visitorId ? { 'X-Goog-Visitor-Id': visitorId } : {})
         },
-        timeout: 3800,
+        timeout: 4000,
         httpsAgent
       }
     );
 
-    if (res.data?.playabilityStatus?.status !== 'OK') return null;
+    const status = res.data?.playabilityStatus?.status;
+    if (status === 'LOGIN_REQUIRED' && !_isRetry) {
+      // Stale or missing VisitorId triggered bot gate: refresh VisitorId once and retry
+      cachedYtVisitorId = null;
+      cachedYtVisitorExp = 0;
+      return await extractYoutubeDirectVisionOs(videoId, meta, true);
+    }
+    if (status !== 'OK') return null;
 
     const vidLengthSec = Number(res.data?.videoDetails?.lengthSeconds) || 0;
     if (vidLengthSec > 0 && (vidLengthSec < 40 || vidLengthSec > 720)) return null;
@@ -339,7 +382,7 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
   }
 
   const jobPromise = (async () => {
-    const isVideoId = Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId));
+    let isVideoId = Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId));
     const effectiveMeta = {
       durationSeconds: Number(meta?.durationSeconds) || 0,
       title: String(meta?.title || '').trim(),
@@ -367,34 +410,8 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
 
     let streamUrl = null;
 
-    // 1. Primary Official Studio Engine: When a verified YouTube videoId is present, extract the exact official YouTube M4A (itag=140) in ~210ms!
-    if (isVideoId) {
-      try {
-        streamUrl = await extractYoutubeDirectVisionOs(videoId, effectiveMeta);
-      } catch (e) {}
-
-      // Self-healing: If videoId is dead/unplayable (e.g. copyright taken down), find an active alternative on YouTube
-      if (!streamUrl) {
-        try {
-          const { searchInnerTube } = require('./search');
-          const altQuery = `${effectiveMeta.artist || ''} ${effectiveMeta.title || ''}`.trim() || fallbackQuery;
-          if (altQuery) {
-            const candidates = await searchInnerTube(altQuery, 5, false);
-            for (const cand of candidates) {
-              if (cand.id && cand.id !== videoId && /^[a-zA-Z0-9_-]{11}$/.test(cand.id)) {
-                const altStream = await extractYoutubeDirectVisionOs(cand.id, effectiveMeta);
-                if (altStream) {
-                  streamUrl = altStream;
-                  videoId = cand.id;
-                  break;
-                }
-              }
-            }
-          }
-        } catch (e) {}
-      }
-    } else if (effectiveMeta.title || effectiveQuery) {
-      // If videoId is an unresolved Spotify track ID (e.g. sp_...), resolve it accurately to the official studio track
+    // 1. Resolve legacy / Spotify track IDs (e.g. sp_...) to an official 11-char YouTube videoId first
+    if (!isVideoId && (effectiveMeta.title || effectiveQuery)) {
       try {
         const { resolveTrackToStreamableId } = require('./importer');
         const resolved = await resolveTrackToStreamableId({
@@ -406,30 +423,39 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
         if (resolved && resolved.streamableId && /^[a-zA-Z0-9_-]{11}$/.test(resolved.streamableId)) {
           videoId = resolved.streamableId;
           isVideoId = true;
-          streamUrl = await extractYoutubeDirectVisionOs(videoId, effectiveMeta);
         }
       } catch (e) {}
     }
 
-    // 2. Direct yt-dlp fallback if VisionOS extraction failed for videoId
+    // 2. Primary Official Studio Engine: Direct YouTube M4A (itag=140) on the EXACT videoId (~180ms)
+    if (isVideoId) {
+      try {
+        streamUrl = await extractYoutubeDirectVisionOs(videoId, effectiveMeta);
+      } catch (e) {}
+    }
+
+    // 3. Direct yt-dlp fallback on the EXACT videoId before trying alternative videos
     if (!streamUrl && isVideoId) {
       try {
         streamUrl = await extractYoutubeYtDlp(videoId);
       } catch (e) {}
     }
 
-    // 3. Self-healing YouTube search via InnerTube or yt-search if track still not resolved
+    // 4. Capped self-healing search (max 2 candidates) if exact videoId was dead/removed or unresolved
     if (!streamUrl) {
       try {
-        const { searchInnerTube, searchYts } = require('./search');
+        const { searchInnerTube, searchYouTubeMusic } = require('./search');
         const qToUse = effectiveQuery || `${effectiveMeta.artist} ${effectiveMeta.title}`.trim();
         if (qToUse) {
-          let candidates = await searchInnerTube(qToUse, 3, false).catch(() => []);
+          let candidates = await searchYouTubeMusic(qToUse, 4).catch(() => []);
           if (!candidates.length) {
-            candidates = await searchYts(qToUse, 3).catch(() => []);
+            candidates = await searchInnerTube(qToUse, 4, false).catch(() => []);
           }
+          let tried = 0;
           for (const cand of candidates) {
-            if (cand.id && /^[a-zA-Z0-9_-]{11}$/.test(cand.id)) {
+            if (tried >= 2) break;
+            if (cand.id && cand.id !== videoId && /^[a-zA-Z0-9_-]{11}$/.test(cand.id)) {
+              tried++;
               streamUrl = await extractYoutubeDirectVisionOs(cand.id, effectiveMeta);
               if (!streamUrl) {
                 streamUrl = await extractYoutubeYtDlp(cand.id);
@@ -445,7 +471,7 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       } catch (e) {}
     }
 
-    // 4. Final Fallback: Invidious instances if videoId is available
+    // 5. Final Fallback: public Invidious instances
     if (!streamUrl && isVideoId) {
       streamUrl = await fetchFromInvidious(videoId, effectiveMeta);
     }
@@ -583,7 +609,7 @@ function buildUpstreamHeaders(targetUrl = '', rangeHeader = null) {
   const isGoogleVideo = urlStr.includes('googlevideo.com') || urlStr.includes('youtube.com');
 
   const headers = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'User-Agent': isGoogleVideo ? VISIONOS_UA : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
     'Accept': '*/*',
     'Accept-Language': 'he-IL,he;q=0.9,en-US;q=0.8,en;q=0.7',
     'Connection': 'keep-alive'
@@ -594,8 +620,6 @@ function buildUpstreamHeaders(targetUrl = '', rangeHeader = null) {
     headers['Origin'] = 'https://www.youtube.com';
     // googlevideo requires Range header to avoid throttling / 403 blocks
     headers['Range'] = rangeHeader || 'bytes=0-';
-  } else if (rangeHeader) {
-    headers['Range'] = rangeHeader;
   } else if (rangeHeader) {
     headers['Range'] = rangeHeader;
   }
@@ -771,6 +795,7 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
       responseType: 'stream',
       headers,
       httpsAgent,
+      timeout: 12000,
       decompress: false,
       maxRedirects: 5,
       validateStatus: () => true
@@ -778,6 +803,9 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
 
     // If cached URL expired or returned 403, evict and re-extract fresh from YouTube immediately
     if (response.status >= 400) {
+      if (response.data && typeof response.data.destroy === 'function') {
+        response.data.destroy();
+      }
       urlCache.delete(videoId);
       if (fallbackQuery) urlCache.delete(fallbackQuery);
       try {
@@ -794,6 +822,7 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
             responseType: 'stream',
             headers,
             httpsAgent,
+            timeout: 12000,
             decompress: false,
             maxRedirects: 5,
             validateStatus: () => true
@@ -804,6 +833,9 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
 
     if (response.status >= 200 && response.status < 400) {
       upstreamStream = response.data;
+      upstreamStream.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
 
       if (typeof res.status === 'function') {
         res.status(response.status);

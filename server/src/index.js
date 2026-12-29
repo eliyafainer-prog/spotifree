@@ -64,6 +64,7 @@ if (fs.existsSync(distPath)) {
 }
 
 const { initTunnelSupervisor } = require('./services/tunnelSupervisor');
+const { warmHomeCatalog } = require('./services/search');
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🎵 SpotiFree Unified Server running on http://localhost:${PORT}`);
@@ -71,4 +72,6 @@ app.listen(PORT, '0.0.0.0', () => {
   if (process.env.ENABLE_LOCAL_TUNNEL === 'true') {
     initTunnelSupervisor();
   }
+  // Gently warm the home catalog in the background after boot so the first user gets instant 0ms response
+  setTimeout(() => warmHomeCatalog(), 2000);
 });

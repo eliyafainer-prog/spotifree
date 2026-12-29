@@ -471,15 +471,15 @@ export default function App() {
           if (tracks.length > 0) {
             setTrendingTracks(tracks);
             setCatalogSections(sections);
-            prefetchNextTracks(tracks.slice(0, 5));
-          } else if (attempt < 4) {
-            retryTimer = setTimeout(() => loadCatalog(attempt + 1), 2200);
+            prefetchNextTracks(tracks.slice(0, 2));
+          } else if (attempt < 3) {
+            retryTimer = setTimeout(() => loadCatalog(attempt + 1), 3500);
           }
         })
         .catch(err => {
           console.warn('Catalog fetch attempt', attempt, 'failed, retrying...', err);
-          if (isMounted && attempt < 4) {
-            retryTimer = setTimeout(() => loadCatalog(attempt + 1), 2200);
+          if (isMounted && attempt < 3) {
+            retryTimer = setTimeout(() => loadCatalog(attempt + 1), 3500);
           }
         })
         .finally(() => {
@@ -607,10 +607,16 @@ export default function App() {
     return () => { isMounted = false; };
   }, [currentTrackKey]);
 
+  // Sequence guard + AbortController so stale search responses never overwrite newer queries
+  const searchSeqRef = useRef(0);
+  const searchAbortRef = useRef(null);
+
   // Live debounced search as the user types (220ms for snappy instant feedback)
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
+      searchSeqRef.current++;
+      if (searchAbortRef.current) searchAbortRef.current.abort();
       setSearchResults([]);
       setIsSearching(false);
       return;
@@ -623,13 +629,24 @@ export default function App() {
     }
 
     const timer = setTimeout(() => {
+      const seq = ++searchSeqRef.current;
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
       setIsSearching(true);
-      searchTracks(trimmed)
+      searchTracks(trimmed, 60, controller.signal)
         .then(results => {
+          if (searchSeqRef.current !== seq) return;
           setSearchResults(results);
         })
-        .catch(err => console.error('Live search error:', err))
-        .finally(() => setIsSearching(false));
+        .catch(err => {
+          if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
+          console.error('Live search error:', err);
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) setIsSearching(false);
+        });
     }, 220);
 
     return () => clearTimeout(timer);
@@ -642,14 +659,21 @@ export default function App() {
     if (currentView !== 'search') setCurrentView('search');
 
     addRecentSearch(trimmed);
+    const seq = ++searchSeqRef.current;
+    if (searchAbortRef.current) searchAbortRef.current.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
     setIsSearching(true);
     try {
-      const results = await searchTracks(trimmed);
+      const results = await searchTracks(trimmed, 60, controller.signal);
+      if (searchSeqRef.current !== seq) return;
       setSearchResults(results);
     } catch (err) {
+      if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
       console.error('Search error:', err);
     } finally {
-      setIsSearching(false);
+      if (searchSeqRef.current === seq) setIsSearching(false);
     }
   };
 
