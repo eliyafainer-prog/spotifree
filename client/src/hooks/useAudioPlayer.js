@@ -450,7 +450,7 @@ export function useAudioPlayer() {
     if (!container) {
       container = document.createElement('div');
       container.id = 'spotifree-yt-player-container';
-      container.style.cssText = 'position:fixed;bottom:0;left:0;width:200px;height:200px;opacity:0.001;pointer-events:none;z-index:-1;overflow:hidden';
+      container.style.cssText = 'position:fixed;bottom:-9999px;left:-9999px;width:200px;height:200px;opacity:0;pointer-events:none;z-index:-1;overflow:hidden';
       const playerDiv = document.createElement('div');
       playerDiv.id = 'spotifree-yt-player';
       container.appendChild(playerDiv);

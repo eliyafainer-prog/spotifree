@@ -342,7 +342,76 @@ async function pipeOfflineDownload(videoId, req, res, fallbackQuery = null, meta
       return true;
     }
 
+    const isGoogleVideo = streamUrl.includes('googlevideo.com') || streamUrl.includes('youtube.com');
     const range = req.headers?.range || null;
+
+    // For full offline downloads from googlevideo.com (no Range header from client),
+    // fetch bounded 1MB chunks sequentially to avoid YouTube CDN HTTP 403 on open-ended requests
+    // and stream the entire complete audio file as a single 200 OK response!
+    if (isGoogleVideo && !range) {
+      let aborted = false;
+      req.on('close', () => { aborted = true; });
+
+      const CHUNK_SIZE = 1048576; // 1MB per chunk
+      const clenMatch = streamUrl.match(/[?&]clen=(\d+)/);
+      let totalBytes = clenMatch ? parseInt(clenMatch[1], 10) : 0;
+      let offset = 0;
+
+      while (!aborted && !res.writableEnded) {
+        const chunkEnd = totalBytes > 0
+          ? Math.min(offset + CHUNK_SIZE - 1, totalBytes - 1)
+          : (offset + CHUNK_SIZE - 1);
+
+        const chunkHeaders = buildUpstreamHeaders(streamUrl, `bytes=${offset}-${chunkEnd}`);
+        const chunkRes = await axios({
+          method: 'GET',
+          url: streamUrl,
+          responseType: 'arraybuffer',
+          timeout: 18000,
+          httpsAgent,
+          decompress: false,
+          maxRedirects: 5,
+          headers: chunkHeaders,
+          validateStatus: () => true
+        });
+
+        if (chunkRes.status < 200 || chunkRes.status >= 400) {
+          throw new Error(`Upstream status ${chunkRes.status}`);
+        }
+
+        const buf = Buffer.from(chunkRes.data);
+        if (!totalBytes && chunkRes.headers['content-range']) {
+          const crMatch = String(chunkRes.headers['content-range']).match(/\/(\d+)/);
+          if (crMatch) totalBytes = parseInt(crMatch[1], 10);
+        }
+
+        if (!res.headersSent) {
+          const detected = detectAudioMime(buf);
+          const upstreamCt = String(chunkRes.headers['content-type'] || '').toLowerCase();
+          const finalCt = detected || ((upstreamCt.includes('mpeg') || upstreamCt.includes('mp3')) ? 'audio/mpeg' : 'audio/mp4');
+          res.statusCode = 200;
+          res.setHeader('Content-Type', finalCt);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'no-store');
+          if (totalBytes > 0) res.setHeader('Content-Length', String(totalBytes));
+          if (typeof res.flushHeaders === 'function') res.flushHeaders();
+        }
+
+        if (buf.length === 0) break;
+        const ok = res.write(buf);
+        if (!ok && !aborted && !res.writableEnded) {
+          await new Promise(resolve => res.once('drain', resolve));
+        }
+
+        offset += buf.length;
+        if (totalBytes > 0 && offset >= totalBytes) break;
+        if (buf.length < CHUNK_SIZE && totalBytes === 0) break;
+      }
+
+      if (!aborted && !res.writableEnded) res.end();
+      return true;
+    }
+
     const headers = buildUpstreamHeaders(streamUrl, range);
 
     const response = await axios({

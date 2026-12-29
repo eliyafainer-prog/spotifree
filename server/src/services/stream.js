@@ -659,7 +659,46 @@ function stripStypSidx(buf) {
 }
 
 /**
- * Build unified browser-like HTTP headers for upstream CDN requests (googlevideo / Invidious)
+ * Convert open-ended Range headers (e.g. "bytes=0-") into bounded chunks for googlevideo.com
+ * because YouTube CDN returns HTTP 403 on open-ended "bytes=0-" requests for VisionOS streams
+ * while returning 206 Partial Content reliably for bounded "bytes=start-end" requests!
+ */
+function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize = 1048576) {
+  const clenMatch = String(targetUrl || '').match(/[?&]clen=(\d+)/);
+  const totalBytes = clenMatch ? parseInt(clenMatch[1], 10) : 0;
+
+  let start = 0;
+  let end = null;
+
+  if (rangeHeader && typeof rangeHeader === 'string') {
+    const m = rangeHeader.match(/bytes=(\d+)-(\d*)/i);
+    if (m) {
+      start = parseInt(m[1], 10) || 0;
+      if (m[2]) {
+        end = parseInt(m[2], 10);
+      }
+    }
+  }
+
+  if (end === null || isNaN(end) || end < start) {
+    end = start + chunkSize - 1;
+  } else if (end - start + 1 > chunkSize * 2) {
+    end = start + chunkSize - 1;
+  }
+
+  if (totalBytes > 0 && end >= totalBytes) {
+    end = totalBytes - 1;
+  }
+  if (totalBytes > 0 && start >= totalBytes) {
+    start = Math.max(0, totalBytes - 1);
+    end = totalBytes - 1;
+  }
+
+  return `bytes=${start}-${end}`;
+}
+
+/**
+ * Build unified browser-like HTTP headers for upstream CDN requests (googlevideo / YouTube)
  */
 function buildUpstreamHeaders(targetUrl = '', rangeHeader = null) {
   const urlStr = String(targetUrl || '');
@@ -675,8 +714,8 @@ function buildUpstreamHeaders(targetUrl = '', rangeHeader = null) {
   if (isGoogleVideo) {
     headers['Referer'] = 'https://www.youtube.com/';
     headers['Origin'] = 'https://www.youtube.com';
-    // googlevideo requires Range header to avoid throttling / 403 blocks
-    headers['Range'] = rangeHeader || 'bytes=0-';
+    // Always send a bounded Range header to googlevideo.com to avoid HTTP 403 on open-ended "bytes=0-"
+    headers['Range'] = normalizeGoogleVideoRange(urlStr, rangeHeader);
   } else if (rangeHeader) {
     headers['Range'] = rangeHeader;
   }
