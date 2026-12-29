@@ -1687,7 +1687,7 @@ export default function App() {
                                     </div>
                                   )}
                                   <div>
-                                    <h3 className="text-2xl md:text-3xl font-extrabold text-white line-clamp-1">
+                                    <h3 dir="auto" className="text-2xl md:text-3xl font-extrabold text-white line-clamp-1">
                                       {topTrack.title}
                                     </h3>
                                     <div className="flex items-center gap-2 mt-2 text-sm text-[#b3b3b3]">
@@ -1725,6 +1725,7 @@ export default function App() {
                               <TrackRow
                                 key={track.id || idx}
                                 index={idx}
+                                compact={true}
                                 track={track}
                                 isCurrentTrack={isSameTrack(player.currentTrack, track)}
                                 isPlaying={player.isPlaying}

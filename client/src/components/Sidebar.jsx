@@ -2,11 +2,21 @@ import React, { useState } from 'react';
 import { Library, Heart, Plus, Music2, ArrowDownCircle, Pin, Search, List, ListPlus } from 'lucide-react';
 
 export function PlaylistThumb({ playlist, className = 'w-12 h-12 rounded-[4px]' }) {
+  const [failedUrls, setFailedUrls] = useState(() => new Set());
+  const markFailed = (src) => {
+    setFailedUrls(prev => {
+      if (prev.has(src)) return prev;
+      const next = new Set(prev);
+      next.add(src);
+      return next;
+    });
+  };
+
   const tracks = playlist?.tracks || [];
-  // Collect up to 4 unique track thumbnails for Spotify's signature 2x2 collage
+  // Collect up to 4 unique working track thumbnails for Spotify's signature 2x2 collage
   const uniqueThumbs = [];
   for (const t of tracks) {
-    if (t?.thumbnail && !uniqueThumbs.includes(t.thumbnail)) {
+    if (t?.thumbnail && !failedUrls.has(t.thumbnail) && !uniqueThumbs.includes(t.thumbnail)) {
       uniqueThumbs.push(t.thumbnail);
       if (uniqueThumbs.length === 4) break;
     }
@@ -16,19 +26,27 @@ export function PlaylistThumb({ playlist, className = 'w-12 h-12 rounded-[4px]' 
     return (
       <div className={`${className} grid grid-cols-2 grid-rows-2 overflow-hidden bg-[#282828] flex-shrink-0`}>
         {uniqueThumbs.map((src, i) => (
-          <img key={i} src={src} alt="" className="w-full h-full object-cover" loading="lazy" />
+          <img
+            key={src}
+            src={src}
+            alt=""
+            className="w-full h-full object-cover"
+            loading="lazy"
+            onError={() => markFailed(src)}
+          />
         ))}
       </div>
     );
   }
 
-  if (playlist?.cover) {
+  if (playlist?.cover && !failedUrls.has(playlist.cover)) {
     return (
       <img
         src={playlist.cover}
         alt=""
         className={`${className} object-cover bg-[#282828] flex-shrink-0`}
         loading="lazy"
+        onError={() => markFailed(playlist.cover)}
       />
     );
   }
@@ -40,6 +58,7 @@ export function PlaylistThumb({ playlist, className = 'w-12 h-12 rounded-[4px]' 
         alt=""
         className={`${className} object-cover bg-[#282828] flex-shrink-0`}
         loading="lazy"
+        onError={() => markFailed(uniqueThumbs[0])}
       />
     );
   }
@@ -178,32 +197,34 @@ export function Sidebar({
 
       {/* Scrollable Library Items List */}
       <div className="flex-1 overflow-y-auto px-2 py-1 flex flex-col gap-0.5">
-        {/* Pinned: שירים שאהבתם */}
-        <button
-          onClick={() => {
-            setCurrentView('liked');
-            setSelectedPlaylistId(null);
-          }}
-          className={`flex items-center gap-3 p-2 rounded-md text-right transition-colors ${
-            currentView === 'liked' ? 'bg-[#232323]' : 'hover:bg-[#1a1a1a]'
-          }`}
-        >
-          <div className="w-12 h-12 rounded-[4px] bg-gradient-to-br from-[#450af5] via-[#8e8ee5] to-[#c4efd9] flex items-center justify-center text-white flex-shrink-0 shadow-sm">
-            <Heart className="w-5 h-5 fill-white" />
-          </div>
-          <div className="flex flex-col min-w-0 flex-1 text-right">
-            <span className={`text-[15px] font-semibold truncate ${currentView === 'liked' ? 'text-spotify-green' : 'text-white'}`}>
-              שירים שאהבתם
-            </span>
-            <div className="flex items-center gap-1.5 text-xs text-[#b3b3b3] mt-0.5">
-              <Pin className="w-3.5 h-3.5 fill-spotify-green text-spotify-green rotate-45 flex-shrink-0" />
-              <span className="truncate">פלייליסט • {likedCount} שירים</span>
+        {/* Pinned: שירים שאהבתם (hidden when filtering strictly by Albums) */}
+        {libFilter !== 'albums' && (
+          <button
+            onClick={() => {
+              setCurrentView('liked');
+              setSelectedPlaylistId(null);
+            }}
+            className={`flex items-center gap-3 p-2 rounded-md text-right transition-colors ${
+              currentView === 'liked' ? 'bg-[#232323]' : 'hover:bg-[#1a1a1a]'
+            }`}
+          >
+            <div className="w-12 h-12 rounded-[4px] bg-gradient-to-br from-[#450af5] via-[#8e8ee5] to-[#c4efd9] flex items-center justify-center text-white flex-shrink-0 shadow-sm">
+              <Heart className="w-5 h-5 fill-white" />
             </div>
-          </div>
-        </button>
+            <div className="flex flex-col min-w-0 flex-1 text-right">
+              <span className={`text-[15px] font-semibold truncate ${currentView === 'liked' ? 'text-spotify-green' : 'text-white'}`}>
+                שירים שאהבתם
+              </span>
+              <div className="flex items-center gap-1.5 text-xs text-[#b3b3b3] mt-0.5">
+                <Pin className="w-3.5 h-3.5 fill-spotify-green text-spotify-green rotate-45 flex-shrink-0" />
+                <span className="truncate">פלייליסט • {likedCount === 1 ? 'שיר אחד' : `${likedCount} שירים`}</span>
+              </div>
+            </div>
+          </button>
+        )}
 
         {/* Offline Downloads (if any or when active) */}
-        {(downloadedCount > 0 || currentView === 'offline') && (
+        {(downloadedCount > 0 || currentView === 'offline') && libFilter !== 'albums' && (
           <button
             onClick={() => {
               setCurrentView('offline');
@@ -221,7 +242,7 @@ export function Sidebar({
                 הורדות אופליין
               </span>
               <span className="text-xs text-[#b3b3b3] truncate mt-0.5">
-                שמורים במכשיר • {downloadedCount} שירים
+                שמורים במכשיר • {downloadedCount === 1 ? 'שיר אחד' : `${downloadedCount} שירים`}
               </span>
             </div>
           </button>

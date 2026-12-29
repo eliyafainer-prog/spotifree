@@ -102,32 +102,61 @@ function evictStreamCache(videoId, fallbackQuery) {
 // ============================================================================
 const PYTHON_BIN = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
+function findCookieFile() {
+  const candidates = [
+    process.env.COOKIE_FILE,
+    path.join(__dirname, '../cookies.txt'),
+    path.join(process.cwd(), 'cookies.txt'),
+    '/etc/secrets/cookies.txt'
+  ].filter(Boolean);
+  for (const cp of candidates) {
+    try {
+      if (fs.existsSync(cp) && fs.statSync(cp).size > 100) return cp;
+    } catch (e) {}
+  }
+  return null;
+}
+
+// Fast cloud-IP bot-gate circuit breaker: avoids wasting 20s retrying yt-dlp when YouTube blocks datacenter IP
+let cloudBotGateUntil = 0;
+
 /**
- * Fast direct yt-dlp fallback engine (~1.5s) for extracting official YouTube audio streams
+ * Fast direct yt-dlp fallback engine for extracting official YouTube audio streams
+ * Returns { url, botGated }
  */
-async function extractYoutubeYtDlp(videoId) {
-  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+async function extractYoutubeYtDlpDetailed(videoId) {
+  if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return { url: null, botGated: false };
+  const cookieFile = findCookieFile();
   return new Promise((resolve) => {
     const targetUrl = `https://www.youtube.com/watch?v=${videoId}`;
-    const proc = spawn(PYTHON_BIN, [
+    const args = [
       '-m', 'yt_dlp',
       '-g',
       '-f', '140/ba[protocol^=http][ext=m4a]/ba[protocol^=http]/ba/best',
       '--extractor-args', 'youtube:player_client=android,web',
       '--no-warnings',
       '--no-playlist',
-      '--socket-timeout', '5',
-      targetUrl
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+      '--socket-timeout', '4'
+    ];
+    if (cookieFile) {
+      args.push('--cookies', cookieFile);
+    }
+    args.push(targetUrl);
+
+    const proc = spawn(PYTHON_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
     let stdout = '';
+    let stderr = '';
     const timer = setTimeout(() => {
       try { proc.kill('SIGKILL'); } catch (e) {}
-      resolve(null);
-    }, 7000);
+      resolve({ url: null, botGated: false });
+    }, 5500);
 
     proc.stdout.on('data', chunk => {
       stdout += chunk.toString();
+    });
+    proc.stderr.on('data', chunk => {
+      stderr += chunk.toString();
     });
 
     proc.on('close', code => {
@@ -135,16 +164,22 @@ async function extractYoutubeYtDlp(videoId) {
       if (code === 0 && stdout) {
         const lines = stdout.split('\n').map(l => l.trim()).filter(Boolean);
         const directUrl = lines.find(l => l.startsWith('http'));
-        if (directUrl) return resolve(directUrl);
+        if (directUrl) return resolve({ url: directUrl, botGated: false });
       }
-      resolve(null);
+      const isBotGate = /not a bot|sign in to confirm|login_required/i.test(stderr);
+      resolve({ url: null, botGated: isBotGate });
     });
 
     proc.on('error', () => {
       clearTimeout(timer);
-      resolve(null);
+      resolve({ url: null, botGated: false });
     });
   });
+}
+
+async function extractYoutubeYtDlp(videoId) {
+  const res = await extractYoutubeYtDlpDetailed(videoId);
+  return res.url;
 }
 
 /**
@@ -300,6 +335,10 @@ async function extractYoutubeDirectVisionOs(videoId, meta = {}, _isRetry = false
       cachedYtVisitorExp = 0;
       return await extractYoutubeDirectVisionOs(videoId, meta, true);
     }
+    if (status === 'LOGIN_REQUIRED') {
+      if (meta && typeof meta === 'object') meta._visionOsBotGated = true;
+      return null;
+    }
     if (status !== 'OK') return null;
 
     const vidLengthSec = Number(res.data?.videoDetails?.lengthSeconds) || 0;
@@ -434,15 +473,36 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       } catch (e) {}
     }
 
+    const hasCookieFile = Boolean(findCookieFile());
+    const inBotGateCooldown = !hasCookieFile && cloudBotGateUntil > Date.now();
+
+    // Fast fail if Render datacenter IP is already known YouTube-bot-gated and VisionOS returned LOGIN_REQUIRED:
+    // lets the browser seamlessly switch to client-side YouTube player in <400ms instead of stalling 20s!
+    if (!streamUrl && isVideoId && effectiveMeta._visionOsBotGated && inBotGateCooldown) {
+      const err = new Error('YOUTUBE_BOT_GATE');
+      err.statusCode = 503;
+      throw err;
+    }
+
     // 3. Direct yt-dlp fallback on the EXACT videoId before trying alternative videos
     if (!streamUrl && isVideoId) {
       try {
-        streamUrl = await extractYoutubeYtDlp(videoId);
-      } catch (e) {}
+        const ytdlpRes = await extractYoutubeYtDlpDetailed(videoId);
+        if (ytdlpRes.url) {
+          streamUrl = ytdlpRes.url;
+        } else if (ytdlpRes.botGated && !hasCookieFile) {
+          cloudBotGateUntil = Date.now() + 3 * 60 * 1000;
+          const err = new Error('YOUTUBE_BOT_GATE');
+          err.statusCode = 503;
+          throw err;
+        }
+      } catch (e) {
+        if (e.message === 'YOUTUBE_BOT_GATE') throw e;
+      }
     }
 
-    // 4. Capped self-healing search (max 2 candidates) if exact videoId was dead/removed or unresolved
-    if (!streamUrl) {
+    // 4. Capped self-healing search (max 2 candidates) if exact videoId was genuinely unavailable (not bot-gated)
+    if (!streamUrl && !(effectiveMeta._visionOsBotGated && cloudBotGateUntil > Date.now())) {
       try {
         const { searchInnerTube, searchYouTubeMusic } = require('./search');
         const qToUse = effectiveQuery || `${effectiveMeta.artist} ${effectiveMeta.title}`.trim();
@@ -457,7 +517,7 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
             if (cand.id && cand.id !== videoId && /^[a-zA-Z0-9_-]{11}$/.test(cand.id)) {
               tried++;
               streamUrl = await extractYoutubeDirectVisionOs(cand.id, effectiveMeta);
-              if (!streamUrl) {
+              if (!streamUrl && !(effectiveMeta._visionOsBotGated && !hasCookieFile)) {
                 streamUrl = await extractYoutubeYtDlp(cand.id);
               }
               if (streamUrl) {
@@ -471,13 +531,10 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       } catch (e) {}
     }
 
-    // 5. Final Fallback: public Invidious instances
-    if (!streamUrl && isVideoId) {
-      streamUrl = await fetchFromInvidious(videoId, effectiveMeta);
-    }
-
     if (!streamUrl) {
-      throw new Error('לא נמצא מקור שמע זמין לשיר זה.');
+      const err = new Error(effectiveMeta._visionOsBotGated ? 'YOUTUBE_BOT_GATE' : 'לא נמצא מקור שמע זמין לשיר זה.');
+      if (effectiveMeta._visionOsBotGated) err.statusCode = 503;
+      throw err;
     }
 
     const signedExp = getSignedUrlExpirationMs(streamUrl);
@@ -867,12 +924,13 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
 
     throw new Error(`Upstream CDN returned status ${response.status}`);
   } catch (err) {
+    const statusCode = err?.statusCode || 500;
     console.error(`pipeStream error for ${videoId}:`, err.message);
     if (!res.headersSent) {
       if (typeof res.status === 'function') {
-        res.status(500).json({ error: 'שגיאה בהזרמת השמע: ' + err.message });
+        res.status(statusCode).json({ error: 'שגיאה בהזרמת השמע: ' + err.message, fallback: statusCode === 503 ? 'client_player' : undefined });
       } else {
-        res.statusCode = 500;
+        res.statusCode = statusCode;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ error: 'שגיאה בהזרמת השמע: ' + err.message }));
       }

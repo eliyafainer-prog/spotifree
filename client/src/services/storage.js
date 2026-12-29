@@ -146,12 +146,12 @@ const DEFAULT_INITIAL_PLAYLISTS = [
     title: 'שירים שאני אוהב',
     type: 'playlist',
     tracks: [
-      { id: 'sp_om_adam_mah_laasot', title: 'מה לעשות עם הזאב', artist: 'עלמה גוב', thumbnail: 'https://i.scdn.co/image/ab67616d0000b2734199fc9ee18e192ff83984ca', durationSeconds: 176 },
-      { id: 'sp_cute_boy', title: 'Cute Boy', artist: 'נונו, שגיא קריב, Tel Aviv', thumbnail: 'https://i.scdn.co/image/ab67616d0000b273b75459392233ea25eb8f22fa', durationSeconds: 207 },
-      { id: 'sp_earrings', title: 'Earrings', artist: 'Malcolm Todd', thumbnail: 'https://i.scdn.co/image/ab67616d0000b27329fbba4694b91448b30e01ea', durationSeconds: 167 },
-      { id: 'sp_festigal_future', title: 'הילדים של העתיד', artist: 'אליאנה תדהר, תובל שפיר', thumbnail: 'https://i.scdn.co/image/ab67616d0000b27376a91d1e43d460cf6134b223', durationSeconds: 215 },
-      { id: 'sp_balada_lasonen', title: 'בלדה לסוכן כפול', artist: 'משינה', thumbnail: 'https://i.scdn.co/image/ab67616d0000b2738fc9f122501a1d1ca933320f', durationSeconds: 205 },
-      { id: 'sp_iloveit', title: 'I Love It (feat. Charli XCX)', artist: 'Icona Pop', thumbnail: 'https://i.scdn.co/image/ab67616d0000b273f5569420bf13e618e7e178fc', durationSeconds: 157 }
+      { id: 'P1cKG1iG59Q', streamableId: 'P1cKG1iG59Q', title: 'מה לעשות עם הזאב', artist: 'עלמה גוב', thumbnail: 'https://i.ytimg.com/vi/P1cKG1iG59Q/hqdefault.jpg', durationSeconds: 176, source: 'youtube' },
+      { id: '_6qklnKfiUA', streamableId: '_6qklnKfiUA', title: 'Cute Boy', artist: 'נונו, שגיא קריב', thumbnail: 'https://i.ytimg.com/vi/_6qklnKfiUA/hqdefault.jpg', durationSeconds: 207, source: 'youtube' },
+      { id: 'a4tdS3IB294', streamableId: 'a4tdS3IB294', title: 'Earrings', artist: 'Malcolm Todd', thumbnail: 'https://i.ytimg.com/vi/a4tdS3IB294/hqdefault.jpg', durationSeconds: 152, source: 'youtube' },
+      { id: '54DxS6wr2sQ', streamableId: '54DxS6wr2sQ', title: 'הילדים של העתיד', artist: 'אליאנה תדהר, תובל שפיר', thumbnail: 'https://i.ytimg.com/vi/54DxS6wr2sQ/hqdefault.jpg', durationSeconds: 188, source: 'youtube' },
+      { id: 'RbF1hwyIFYA', streamableId: 'RbF1hwyIFYA', title: 'בלדה לסוכן כפול', artist: 'משינה', thumbnail: 'https://i.ytimg.com/vi/RbF1hwyIFYA/hqdefault.jpg', durationSeconds: 189, source: 'youtube' },
+      { id: 'UxxajLWwzqY', streamableId: 'UxxajLWwzqY', title: 'I Love It (feat. Charli XCX)', artist: 'Icona Pop', thumbnail: 'https://i.ytimg.com/vi/UxxajLWwzqY/hqdefault.jpg', durationSeconds: 180, source: 'youtube' }
     ],
     createdAt: Date.now()
   }
@@ -167,7 +167,28 @@ export function getPlaylists() {
       return DEFAULT_INITIAL_PLAYLISTS;
     }
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed.filter(p => p && typeof p === 'object') : DEFAULT_INITIAL_PLAYLISTS;
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_INITIAL_PLAYLISTS;
+
+    // Auto-heal dead hardcoded Spotify CDN covers in the default playlist
+    let healed = false;
+    const defaultTracksByTitle = new Map(DEFAULT_INITIAL_PLAYLISTS[0].tracks.map(t => [t.title, t]));
+    const cleaned = parsed.filter(p => p && typeof p === 'object').map(pl => {
+      if (pl.id === 'pl_israeli_favorites' && Array.isArray(pl.tracks)) {
+        const nextTracks = pl.tracks.map(t => {
+          if (t && typeof t.thumbnail === 'string' && t.thumbnail.includes('i.scdn.co/image/') && defaultTracksByTitle.has(t.title)) {
+            healed = true;
+            return { ...t, ...defaultTracksByTitle.get(t.title) };
+          }
+          return t;
+        });
+        return { ...pl, tracks: nextTracks };
+      }
+      return pl;
+    });
+    if (healed) {
+      try { localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(cleaned)); } catch (e) {}
+    }
+    return cleaned;
   } catch {
     return DEFAULT_INITIAL_PLAYLISTS;
   }

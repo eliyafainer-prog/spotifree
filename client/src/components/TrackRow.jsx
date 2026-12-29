@@ -23,6 +23,7 @@ import { prefetchNextTracks } from '../services/api';
 export function TrackRow({
   track,
   index,
+  compact = false,
   isCurrentTrack,
   isPlaying,
   isLoading = false,
@@ -70,7 +71,6 @@ export function TrackRow({
     <>
       <div
         onClick={handleClick}
-        onMouseEnter={() => !isReorderMode && prefetchNextTracks([track])}
         draggable={isReorderMode}
         onDragStart={(e) => onDragStart && onDragStart(e, index)}
         onDragOver={(e) => onDragOver && onDragOver(e, index)}
@@ -111,8 +111,8 @@ export function TrackRow({
                 </button>
               </div>
             </div>
-          ) : (
-            /* Desktop-only index column (real Spotify hides index numbers on mobile playlists) */
+          ) : !compact ? (
+            /* Desktop-only index column (hidden on mobile and compact search top songs) */
             <div className="hidden sm:flex w-6 text-center text-sm text-[#b3b3b3] font-normal flex-shrink-0 items-center justify-center">
               {isCurrentTrack ? (
                 isLoading ? (
@@ -133,7 +133,7 @@ export function TrackRow({
                 </>
               )}
             </div>
-          )}
+          ) : null}
 
           {/* Square Album Artwork (48x48 on mobile, 40x40 on desktop like Spotify) */}
           <div className="w-12 h-12 sm:w-10 sm:h-10 rounded-[4px] bg-[#282828] flex-shrink-0 overflow-hidden relative shadow-sm">
@@ -172,6 +172,7 @@ export function TrackRow({
           {/* Song Title & Artist Subtitle */}
           <div className="flex flex-col min-w-0 flex-1 text-right justify-center">
             <span
+              dir="auto"
               className={`text-[15px] sm:text-sm font-medium truncate leading-snug ${
                 isCurrentTrack ? 'text-spotify-green font-semibold' : 'text-white'
               }`}
@@ -214,12 +215,14 @@ export function TrackRow({
           </div>
         </div>
 
-        {/* Desktop Middle Column: Album Name */}
-        <div className="hidden lg:flex items-center min-w-0 w-[26%] px-2">
-          <span className="text-xs text-[#b3b3b3] group-hover:text-white truncate transition-colors">
-            {track.album || track.artist}
-          </span>
-        </div>
+        {/* Desktop Middle Column: Album Name (hidden in compact mode so titles get full width) */}
+        {!compact && (
+          <div className="hidden lg:flex items-center min-w-0 w-[26%] px-2">
+            <span dir="auto" className="text-xs text-[#b3b3b3] group-hover:text-white truncate transition-colors">
+              {track.album || track.artist}
+            </span>
+          </div>
+        )}
 
         {/* Left side in RTL: Spotify Action Controls */}
         <div className="flex items-center gap-1 sm:gap-2.5 flex-shrink-0" onClick={(e) => e.stopPropagation()}>

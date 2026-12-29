@@ -88,6 +88,8 @@ export function useAudioPlayer() {
   const isFetchingSmartRef = useRef(false);
   const isTransitioningRef = useRef(false);
   const retryCountRef = useRef(0);
+  const serverPipeUnhealthyRef = useRef(false);
+  const ytEmbedFallbackTriedRef = useRef(new Set());
 
   const queueRef = useRef(queue);
   const queueIndexRef = useRef(queueIndex);
@@ -146,6 +148,15 @@ export function useAudioPlayer() {
     }
     silentAudioRef.current = silentAudio;
 
+    // Preload YouTube IFrame API quietly in background so instant failover has 0ms script load delay
+    if (typeof document !== 'undefined' && !document.getElementById('yt-iframe-api-script') && !(window.YT && window.YT.Player)) {
+      const tag = document.createElement('script');
+      tag.id = 'yt-iframe-api-script';
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      document.body.appendChild(tag);
+    }
+
     const handleTimeUpdate = () => {
       if (activeEngineRef.current === 'audio') {
         setCurrentTime(audio.currentTime || 0);
@@ -177,6 +188,7 @@ export function useAudioPlayer() {
     const handlePlay = () => {
       if (activeEngineRef.current === 'audio') {
         isTransitioningRef.current = false;
+        serverPipeUnhealthyRef.current = false;
         setIsPlaying(true);
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
@@ -257,66 +269,54 @@ export function useAudioPlayer() {
       const err = audio.error;
       console.warn('Native HTML5 Audio error:', err ? `code=${err.code} msg=${err.message}` : 'unknown error');
       const activeSession = playSessionIdRef.current;
+      const track = currentTrackRef.current;
 
-      if (currentTrackRef.current && !userPausedRef.current && retryCountRef.current < 3) {
-        retryCountRef.current++;
-        const attempt = retryCountRef.current;
-        const savedPos = (audioRef.current?.currentTime > 2) ? audioRef.current.currentTime : 0;
-        if (attempt <= 2) {
-          // Retry 1 & 2: Re-request server stream proxy on native <audio> (preserves 100% background playback & zero ads!)
-          if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-          retryTimerRef.current = setTimeout(() => {
-            if (
-              playSessionIdRef.current !== activeSession ||
-              userPausedRef.current ||
-              isOfflinePlaybackRef.current ||
-              !audioRef.current ||
-              (audioRef.current.getAttribute('src') || '').startsWith('blob:')
-            ) {
-              return;
-            }
-            const retryUrl = `${getPlayableAudioUrl(currentTrackRef.current)}&retry=${Date.now()}`;
-            audioRef.current.src = retryUrl;
-            audioRef.current.load();
-            audioRef.current.play().then(() => {
-              if (savedPos > 0 && audioRef.current) {
-                audioRef.current.currentTime = savedPos;
-              }
-            }).catch(() => {});
-          }, attempt * 350);
-          return;
-        }
-        if (attempt === 3) {
-          // Retry 3: Server-extracted googlevideo URLs are IP-bound to the server, so never load them directly
-          // in a remote browser (causes 403). Fail over cleanly to YouTube IFrame player when online.
-          if (
-            !isOfflinePlaybackRef.current &&
-            currentTrackRef.current?.streamableId &&
-            /^[a-zA-Z0-9_-]{11}$/.test(currentTrackRef.current.streamableId) &&
-            typeof playViaYouTubePlayerRef.current === 'function' &&
-            typeof navigator !== 'undefined' &&
-            navigator.onLine
-          ) {
-            console.log('Failing over to client YouTube player for reliable playback...');
-            playViaYouTubePlayerRef.current(currentTrackRef.current);
-          } else {
-            setIsLoading(false);
-            setIsPlaying(false);
-            setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
-          }
-          return;
-        }
-      }
-      if (
+      const canFailoverToClientYT = Boolean(
         !isOfflinePlaybackRef.current &&
-        currentTrackRef.current?.streamableId &&
-        /^[a-zA-Z0-9_-]{11}$/.test(currentTrackRef.current.streamableId) &&
+        track &&
         typeof playViaYouTubePlayerRef.current === 'function' &&
         typeof navigator !== 'undefined' &&
         navigator.onLine
-      ) {
-        console.log('Failing over to client YouTube player for reliable playback...');
-        playViaYouTubePlayerRef.current(currentTrackRef.current);
+      );
+
+      // If server pipe already failed earlier in this session (e.g. cloud datacenter YouTube bot-gate),
+      // fail over IMMEDIATELY to client YouTube player instead of wasting seconds retrying the server proxy!
+      if (canFailoverToClientYT && (serverPipeUnhealthyRef.current || retryCountRef.current >= 1)) {
+        serverPipeUnhealthyRef.current = true;
+        console.log('Instant failover to client YouTube player for reliable playback...');
+        playViaYouTubePlayerRef.current(track);
+        return;
+      }
+
+      if (track && !userPausedRef.current && retryCountRef.current < 1) {
+        retryCountRef.current++;
+        const savedPos = (audioRef.current?.currentTime > 2) ? audioRef.current.currentTime : 0;
+        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = setTimeout(() => {
+          if (
+            playSessionIdRef.current !== activeSession ||
+            userPausedRef.current ||
+            isOfflinePlaybackRef.current ||
+            !audioRef.current ||
+            (audioRef.current.getAttribute('src') || '').startsWith('blob:')
+          ) {
+            return;
+          }
+          const retryUrl = `${getPlayableAudioUrl(currentTrackRef.current)}&retry=${Date.now()}`;
+          audioRef.current.src = retryUrl;
+          audioRef.current.load();
+          audioRef.current.play().then(() => {
+            if (savedPos > 0 && audioRef.current) {
+              audioRef.current.currentTime = savedPos;
+            }
+          }).catch(() => {});
+        }, 250);
+        return;
+      }
+
+      if (canFailoverToClientYT) {
+        serverPipeUnhealthyRef.current = true;
+        playViaYouTubePlayerRef.current(track);
         return;
       }
       setIsLoading(false);
@@ -450,7 +450,7 @@ export function useAudioPlayer() {
     if (!container) {
       container = document.createElement('div');
       container.id = 'spotifree-yt-player-container';
-      container.style.cssText = 'position:fixed;bottom:0;left:0;width:100px;height:100px;opacity:0.01;pointer-events:none;z-index:-1;overflow:hidden';
+      container.style.cssText = 'position:fixed;bottom:0;left:0;width:200px;height:200px;opacity:0.001;pointer-events:none;z-index:-1;overflow:hidden';
       const playerDiv = document.createElement('div');
       playerDiv.id = 'spotifree-yt-player';
       container.appendChild(playerDiv);
@@ -463,24 +463,26 @@ export function useAudioPlayer() {
           const tag = document.createElement('script');
           tag.id = 'yt-iframe-api-script';
           tag.src = 'https://www.youtube.com/iframe_api';
+          tag.async = true;
           document.body.appendChild(tag);
         }
-        setTimeout(startPlayer, 200);
+        setTimeout(startPlayer, 150);
         return;
       }
 
       if (!ytPlayerRef.current) {
         try {
           ytPlayerRef.current = new window.YT.Player('spotifree-yt-player', {
-            height: '300',
-            width: '300',
+            height: '200',
+            width: '200',
             playerVars: {
               autoplay: 1,
               controls: 0,
               disablekb: 1,
               fs: 0,
               playsinline: 1,
-              rel: 0
+              rel: 0,
+              origin: typeof window !== 'undefined' ? window.location.origin : undefined
             },
             events: {
               onReady: (e) => {
@@ -502,24 +504,58 @@ export function useAudioPlayer() {
                   isTransitioningRef.current = false;
                   setIsPlaying(true);
                   setIsLoading(false);
+                  try {
+                    const dur = e.target.getDuration?.() || 0;
+                    if (dur > 0) setDuration(dur);
+                  } catch (err) {}
+                  if (currentTrackRef.current) {
+                    updateNativePlayback({
+                      title: currentTrackRef.current.title || 'SpotiFree',
+                      artist: currentTrackRef.current.artist || 'Playing',
+                      thumbnail: currentTrackRef.current.thumbnail || '',
+                      isPlaying: true
+                    });
+                  }
                 } else if (e.data === 2) { // PAUSED
                   if (!userPausedRef.current && activeEngineRef.current === 'yt') {
-                    console.log('System auto-paused YT player (background), forcing resume...');
                     setTimeout(() => {
                       if (!userPausedRef.current && activeEngineRef.current === 'yt') e.target.playVideo();
                     }, 100);
                   } else {
                     setIsPlaying(false);
+                    setIsLoading(false);
                   }
                 } else if (e.data === 0) { // ENDED
                   nextTrackRef.current?.();
                 } else if (e.data === 3) { // BUFFERING
                   setIsLoading(true);
+                } else if (e.data === 5 && !userPausedRef.current) { // CUED
+                  try { e.target.playVideo(); } catch (err) {}
                 }
               },
-              onError: (err) => {
-                console.warn('YouTube playback error:', err);
+              onError: async (err) => {
+                console.warn('YouTube playback error code:', err?.data);
+                const trk = currentTrackRef.current;
+                const activeSession = playSessionIdRef.current;
+                // Error 100/101/150: video unavailable or embedding disabled by label -> find an embeddable audio version!
+                if ((err?.data === 100 || err?.data === 101 || err?.data === 150) && trk && !ytEmbedFallbackTriedRef.current.has(trk.title)) {
+                  ytEmbedFallbackTriedRef.current.add(trk.title);
+                  try {
+                    const q = `${trk.artist || ''} ${trk.title || ''} lyrics audio`.trim();
+                    const alts = await searchTracks(q, 8);
+                    if (playSessionIdRef.current !== activeSession) return;
+                    const curVid = trk.streamableId || trk.id;
+                    const alt = alts.find(a => a && a.id && a.id !== curVid && /^[a-zA-Z0-9_-]{11}$/.test(a.id));
+                    if (alt && ytPlayerRef.current) {
+                      ytPlayerRef.current.loadVideoById({ videoId: alt.id, startSeconds: 0, suggestedQuality: 'small' });
+                      ytPlayerRef.current.playVideo();
+                      return;
+                    }
+                  } catch (e) {}
+                }
                 setIsLoading(false);
+                setIsPlaying(false);
+                setPlaybackError('לא ניתן לנגן את השיר הזה כרגע');
               }
             }
           });
@@ -535,10 +571,15 @@ export function useAudioPlayer() {
   }, [volume, isMuted]);
 
   /**
-   * Play track using client-side YouTube Player API
+   * Play track using client-side YouTube Player API (runs from user's own IP, 100% immune to cloud bot gates)
    */
-  const playViaYouTubePlayer = useCallback((track) => {
-    if (!track || !track.id) return;
+  const playViaYouTubePlayer = useCallback(async (track) => {
+    if (!track) return;
+    const activeSession = playSessionIdRef.current;
+
+    let videoId = (track.streamableId && /^[a-zA-Z0-9_-]{11}$/.test(track.streamableId))
+      ? track.streamableId
+      : (/^[a-zA-Z0-9_-]{11}$/.test(track.id) ? track.id : null);
 
     isTransitioningRef.current = true;
     setCurrentTime(0);
@@ -546,7 +587,8 @@ export function useAudioPlayer() {
     if (audioRef.current) {
       try {
         audioRef.current.pause();
-        audioRef.current.src = '';
+        audioRef.current.removeAttribute('src');
+        audioRef.current.load();
       } catch (e) {}
     }
     revokeActiveBlobUrl();
@@ -556,12 +598,30 @@ export function useAudioPlayer() {
     setActiveEngine('yt');
     setIsLoading(true);
 
+    if (!videoId) {
+      try {
+        const resolved = await resolveTrack(track);
+        if (playSessionIdRef.current !== activeSession) return;
+        if (resolved?.streamableId && /^[a-zA-Z0-9_-]{11}$/.test(resolved.streamableId)) {
+          videoId = resolved.streamableId;
+        }
+      } catch (e) {}
+    }
+
+    if (!videoId) {
+      setIsLoading(false);
+      setIsPlaying(false);
+      setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
+      return;
+    }
+
     ensureYTPlayer((player) => {
+      if (playSessionIdRef.current !== activeSession || userPausedRef.current) return;
       try {
         if (typeof player.unMute === 'function') player.unMute();
         player.setVolume(isMuted ? 0 : volume * 100);
         player.loadVideoById({
-          videoId: track.id,
+          videoId,
           startSeconds: 0,
           suggestedQuality: 'small'
         });
@@ -572,7 +632,7 @@ export function useAudioPlayer() {
         setIsLoading(false);
       }
     });
-  }, [volume, isMuted, ensureYTPlayer]);
+  }, [volume, isMuted, ensureYTPlayer, revokeActiveBlobUrl]);
 
   playViaYouTubePlayerRef.current = playViaYouTubePlayer;
 
