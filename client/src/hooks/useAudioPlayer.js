@@ -88,8 +88,21 @@ export function useAudioPlayer() {
   const isFetchingSmartRef = useRef(false);
   const isTransitioningRef = useRef(false);
   const retryCountRef = useRef(0);
-  const serverPipeBotGatedUntilRef = useRef(0);
+  const serverPipeBotGatedUntilRef = useRef((() => {
+    try {
+      const saved = Number(sessionStorage.getItem('spotifree_cloud_bot_gate_until') || '0');
+      return saved > Date.now() ? saved : 0;
+    } catch (e) {
+      return 0;
+    }
+  })());
+  const markServerBotGated = useCallback(() => {
+    const until = Date.now() + 10 * 60 * 1000;
+    serverPipeBotGatedUntilRef.current = until;
+    try { sessionStorage.setItem('spotifree_cloud_bot_gate_until', String(until)); } catch (e) {}
+  }, []);
   const ytEmbedFallbackTriedRef = useRef(new Set());
+  const prefetchDelayTimerRef = useRef(null);
 
   const queueRef = useRef(queue);
   const queueIndexRef = useRef(queueIndex);
@@ -182,6 +195,26 @@ export function useAudioPlayer() {
       if (activeEngineRef.current === 'audio') {
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
+
+      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
+      // automatically switch to client-side YouTube player instead of hanging indefinitely!
+      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
+        fallbackTimerRef.current = setTimeout(() => {
+          if (
+            playSessionIdRef.current === currentSession &&
+            !userPausedRef.current &&
+            activeEngineRef.current === 'audio' &&
+            !isOfflinePlaybackRef.current &&
+            audioRef.current &&
+            audioRef.current.readyState < 2 &&
+            typeof playViaYouTubePlayerRef.current === 'function'
+          ) {
+            markServerBotGated();
+            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
+            playViaYouTubePlayerRef.current(track);
+          }
+        }, 3800);
+      }
       }
     };
 
@@ -192,6 +225,26 @@ export function useAudioPlayer() {
         setIsPlaying(true);
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
+
+      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
+      // automatically switch to client-side YouTube player instead of hanging indefinitely!
+      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
+        fallbackTimerRef.current = setTimeout(() => {
+          if (
+            playSessionIdRef.current === currentSession &&
+            !userPausedRef.current &&
+            activeEngineRef.current === 'audio' &&
+            !isOfflinePlaybackRef.current &&
+            audioRef.current &&
+            audioRef.current.readyState < 2 &&
+            typeof playViaYouTubePlayerRef.current === 'function'
+          ) {
+            markServerBotGated();
+            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
+            playViaYouTubePlayerRef.current(track);
+          }
+        }, 3800);
+      }
       }
     };
 
@@ -268,7 +321,6 @@ export function useAudioPlayer() {
 
       const err = audio.error;
       console.warn('Native HTML5 Audio error:', err ? `code=${err.code} msg=${err.message}` : 'unknown error');
-      const activeSession = playSessionIdRef.current;
       const track = currentTrackRef.current;
 
       const canFailoverToClientYT = Boolean(
@@ -279,46 +331,14 @@ export function useAudioPlayer() {
         navigator.onLine
       );
 
-      // If server pipe already failed earlier in this session (e.g. cloud datacenter YouTube bot-gate),
-      // fail over IMMEDIATELY to client YouTube player instead of wasting seconds retrying the server proxy!
-      if (canFailoverToClientYT && (serverPipeBotGatedUntilRef.current > Date.now() || retryCountRef.current >= 1)) {
-        serverPipeBotGatedUntilRef.current = Date.now() + 5 * 60 * 1000;
+      // Fail over IMMEDIATELY on first server proxy error (no blind 2nd 10s retry!)
+      if (canFailoverToClientYT) {
+        markServerBotGated();
         console.log('Instant failover to client YouTube player for reliable playback...');
         playViaYouTubePlayerRef.current(track);
         return;
       }
 
-      if (track && !userPausedRef.current && retryCountRef.current < 1) {
-        retryCountRef.current++;
-        const savedPos = (audioRef.current?.currentTime > 2) ? audioRef.current.currentTime : 0;
-        if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = setTimeout(() => {
-          if (
-            playSessionIdRef.current !== activeSession ||
-            userPausedRef.current ||
-            isOfflinePlaybackRef.current ||
-            !audioRef.current ||
-            (audioRef.current.getAttribute('src') || '').startsWith('blob:')
-          ) {
-            return;
-          }
-          const retryUrl = `${getPlayableAudioUrl(currentTrackRef.current)}&retry=${Date.now()}`;
-          audioRef.current.src = retryUrl;
-          audioRef.current.load();
-          audioRef.current.play().then(() => {
-            if (savedPos > 0 && audioRef.current) {
-              audioRef.current.currentTime = savedPos;
-            }
-          }).catch(() => {});
-        }, 200);
-        return;
-      }
-
-      if (canFailoverToClientYT) {
-        serverPipeBotGatedUntilRef.current = Date.now() + 5 * 60 * 1000;
-        playViaYouTubePlayerRef.current(track);
-        return;
-      }
       setIsLoading(false);
       setIsPlaying(false);
       setPlaybackError('לא נמצא מקור שמע זמין לשיר זה');
@@ -369,27 +389,31 @@ export function useAudioPlayer() {
     } catch (e) {}
   }, [volume, isMuted]);
 
-  // Track timer polling when playing via YouTube
+  // Track timer polling when playing via YouTube (re-runs whenever engine switches to 'yt'!)
   useEffect(() => {
-    if (isPlaying && activeEngineRef.current === 'yt') {
-      ytTimerRef.current = setInterval(() => {
-        if (isTransitioningRef.current) return;
+    if (isPlaying && activeEngine === 'yt') {
+      const pollYt = () => {
         if (ytPlayerRef.current && typeof ytPlayerRef.current.getCurrentTime === 'function') {
           try {
             const cur = ytPlayerRef.current.getCurrentTime() || 0;
             const dur = ytPlayerRef.current.getDuration() || 0;
-            setCurrentTime(cur);
+            if (cur > 0) isTransitioningRef.current = false;
+            if (!isTransitioningRef.current || cur > 0) {
+              setCurrentTime(cur);
+            }
             if (dur > 0) setDuration(dur);
           } catch (e) {}
         }
-      }, 250);
+      };
+      pollYt();
+      ytTimerRef.current = setInterval(pollYt, 250);
     } else {
       if (ytTimerRef.current) clearInterval(ytTimerRef.current);
     }
     return () => {
       if (ytTimerRef.current) clearInterval(ytTimerRef.current);
     };
-  }, [isPlaying]);
+  }, [isPlaying, activeEngine]);
 
   // Screen Wake Lock: Keep mobile device screen awake during active playback to prevent playback interruption
   useEffect(() => {
@@ -707,6 +731,26 @@ export function useAudioPlayer() {
 
       if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
 
+      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
+      // automatically switch to client-side YouTube player instead of hanging indefinitely!
+      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
+        fallbackTimerRef.current = setTimeout(() => {
+          if (
+            playSessionIdRef.current === currentSession &&
+            !userPausedRef.current &&
+            activeEngineRef.current === 'audio' &&
+            !isOfflinePlaybackRef.current &&
+            audioRef.current &&
+            audioRef.current.readyState < 2 &&
+            typeof playViaYouTubePlayerRef.current === 'function'
+          ) {
+            markServerBotGated();
+            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
+            playViaYouTubePlayerRef.current(track);
+          }
+        }, 3800);
+      }
+
       const playPromise = audio.play();
       if (playPromise !== undefined) {
         playPromise
@@ -716,6 +760,26 @@ export function useAudioPlayer() {
             setIsPlaying(true);
             setIsLoading(false);
             if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
+
+      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
+      // automatically switch to client-side YouTube player instead of hanging indefinitely!
+      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
+        fallbackTimerRef.current = setTimeout(() => {
+          if (
+            playSessionIdRef.current === currentSession &&
+            !userPausedRef.current &&
+            activeEngineRef.current === 'audio' &&
+            !isOfflinePlaybackRef.current &&
+            audioRef.current &&
+            audioRef.current.readyState < 2 &&
+            typeof playViaYouTubePlayerRef.current === 'function'
+          ) {
+            markServerBotGated();
+            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
+            playViaYouTubePlayerRef.current(track);
+          }
+        }, 3800);
+      }
             // Notify native Android Foreground Service AFTER playback starts, without preempting audio focus
             updateNativePlayback({
               title: track.title || 'SpotiFree',
@@ -869,11 +933,21 @@ export function useAudioPlayer() {
     }
 
     const mightBeOffline = isOfflineTrackCachedSync(playableTrack);
+    const schedulePrefetch = () => {
+      if (prefetchDelayTimerRef.current) clearTimeout(prefetchDelayTimerRef.current);
+      // Wait 2.5s before background prefetching so the clicked song gets 100% network & server CPU first!
+      prefetchDelayTimerRef.current = setTimeout(() => {
+        if (playSessionIdRef.current === sessionId && serverPipeBotGatedUntilRef.current <= Date.now()) {
+          prefetchUpcomingTracks(targetIdx, shuffleModeRef.current !== 'off');
+        }
+      }, 2500);
+    };
+
     if (!mightBeOffline) {
       // 100% online stream -> Start playback SYNCHRONOUSLY to preserve user click transient activation!
       isOfflinePlaybackRef.current = false;
       playViaAudioElement(playableTrack, sessionId);
-      prefetchUpcomingTracks(targetIdx, shuffleModeRef.current !== 'off');
+      schedulePrefetch();
     } else {
       const offlineRecord = await getOfflineTrack(playableTrack).catch(() => null);
       if (playSessionIdRef.current !== sessionId || userPausedRef.current) return;
@@ -899,7 +973,7 @@ export function useAudioPlayer() {
       // Not saved in Offline DB -> stream from server
       isOfflinePlaybackRef.current = false;
       playViaAudioElement(playableTrack, sessionId);
-      prefetchUpcomingTracks(targetIdx, shuffleModeRef.current !== 'off');
+      schedulePrefetch();
     }
 
     // Background metadata/artwork enrichment for unresolved Spotify tracks

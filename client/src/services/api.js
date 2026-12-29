@@ -165,16 +165,21 @@ async function fetchWithFailover(apiPath, options = {}) {
   const uniqueServers = [...new Set(serverCandidates)];
   if (uniqueServers.length === 0) uniqueServers.push('');
 
-  // 1. Try primary server first with generous 20s timeout for Render cold-starts
+  // 1. Try primary server first with combined caller-abort + 14s timeout (never bypass timeout!)
   const primarySrv = uniqueServers[0];
   const primaryUrl = primarySrv ? `${primarySrv}${apiPath}` : apiPath;
   const primaryController = new AbortController();
-  const primaryTimer = setTimeout(() => primaryController.abort(), 20000);
-  const primarySignal = options.signal || primaryController.signal;
+  const primaryTimer = setTimeout(() => primaryController.abort(), 14000);
+  const onCallerAbort = () => primaryController.abort();
+  if (options.signal) {
+    if (options.signal.aborted) primaryController.abort();
+    else options.signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
 
   try {
-    const res = await fetch(primaryUrl, { ...options, signal: primarySignal });
+    const res = await fetch(primaryUrl, { ...options, signal: primaryController.signal });
     clearTimeout(primaryTimer);
+    if (options.signal) options.signal.removeEventListener('abort', onCallerAbort);
     if (res.ok) {
       return res;
     }
@@ -184,6 +189,7 @@ async function fetchWithFailover(apiPath, options = {}) {
     }
   } catch (primaryErr) {
     clearTimeout(primaryTimer);
+    if (options.signal) options.signal.removeEventListener('abort', onCallerAbort);
     // If caller explicitly aborted (e.g. user kept typing in search), stop immediately!
     if (options.signal?.aborted) {
       throw primaryErr;
@@ -273,6 +279,17 @@ export function getCachedHomeCatalogSync() {
     }
   } catch (e) {}
   return null;
+}
+
+export function isHomeCatalogCacheFresh(maxAgeMs = 10 * 60 * 1000) {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem(HOME_CATALOG_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Boolean(parsed && parsed.tracks?.length > 0 && parsed.timestamp && (Date.now() - parsed.timestamp < maxAgeMs));
+  } catch (e) {}
+  return false;
 }
 
 /**

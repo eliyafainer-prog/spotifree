@@ -5,6 +5,7 @@ const path = require('path');
 const yts = require('yt-search');
 
 const HOME_CATALOG_CACHE_FILE = path.join(__dirname, '../../cache/home_catalog.json');
+const SEED_HOME_CATALOG_FILE = path.join(__dirname, '../data/seed_home_catalog.json');
 
 // Shared HTTP Keep-Alive Agent to eliminate TCP/TLS handshake latency for search requests
 const httpsAgent = new https.Agent({
@@ -107,6 +108,20 @@ const SECONDARY_REMIX_KEYWORDS = [
   '(live', '[live', 'live at', 'לייב', 'בהופעה'
 ];
 
+const GENERIC_QUERY_WORDS = new Set(['שיר', 'של', 'את', 'עם', 'זה', 'the', 'in', 'of', 'and', 'official', 'video', 'audio']);
+const CATEGORY_QUERY_WORDS = new Set([
+  'שיר', 'שירים', 'של', 'את', 'עם', 'זה', 'על', 'אל', 'כל',
+  'להיט', 'להיטים', 'ישראלי', 'ישראליים', 'ישראלית', 'ישראליות', 'ישראל',
+  'פלייליסט', 'מוזיקה', 'מזרחית', 'ים', 'תיכוני', 'היפ', 'הופ', 'ראפ',
+  'פופ', 'רוק', 'דאנס', 'קלאסיקות', 'נוסטלגיה', 'ישנה', 'חדש', 'חדשים', 'חדשה',
+  'אימון', 'אימונים', 'כושר', 'מסיבה', 'שקט', 'שקטים', 'רגוע', 'רגועים',
+  'לילה', 'ליליות', 'קיץ', 'חורף', 'טופ', 'ויראלי', 'טיקטוק', 'עולמי', 'עולמיים', 'בינלאומי', 'לועזי',
+  'the', 'in', 'of', 'and', 'to', 'a', 'an', 'official', 'video', 'audio',
+  'hits', 'hit', 'top', 'best', 'pop', 'music', 'songs', 'song',
+  'dance', 'chill', 'playlist', 'viral', 'workout', 'gym', 'party',
+  'electronic', 'rock', 'rap', 'hip', 'hop', 'latin', 'night', 'summer'
+]);
+
 /**
  * Score a search result based on query relevance, official channel badges, and penalize unofficial noise
  */
@@ -121,7 +136,6 @@ function scoreSearchResult(item, query) {
 
   // 1. Check user intent for remixes / covers
   const userWantsRemix = SECONDARY_REMIX_KEYWORDS.some(kw => qLower.includes(kw));
-  const userWantsCover = UNWANTED_KEYWORDS.some(kw => qLower.includes(kw));
 
   // 2. Heavy penalty for unwanted spam/covers/sped-up versions
   for (const kw of UNWANTED_KEYWORDS) {
@@ -140,20 +154,9 @@ function scoreSearchResult(item, query) {
     }
   }
 
-  // 3. Query word relevance
-  const genericWords = new Set(['שיר', 'של', 'את', 'עם', 'זה', 'the', 'in', 'of', 'and', 'official', 'video', 'audio']);
-  const CATEGORY_WORDS = new Set([
-    'שיר', 'שירים', 'של', 'את', 'עם', 'זה', 'על', 'אל', 'כל',
-    'להיט', 'להיטים', 'ישראלי', 'ישראליים', 'ישראלית', 'ישראליות', 'ישראל',
-    'פלייליסט', 'מוזיקה', 'מזרחית', 'ים', 'תיכוני', 'היפ', 'הופ', 'ראפ',
-    'פופ', 'רוק', 'דאנס', 'קלאסיקות', 'נוסטלגיה', 'ישנה', 'חדש', 'חדשים', 'חדשה',
-    'אימון', 'אימונים', 'כושר', 'מסיבה', 'שקט', 'שקטים', 'רגוע', 'רגועים',
-    'לילה', 'ליליות', 'קיץ', 'חורף', 'טופ', 'ויראלי', 'טיקטוק', 'עולמי', 'עולמיים', 'בינלאומי', 'לועזי',
-    'the', 'in', 'of', 'and', 'to', 'a', 'an', 'official', 'video', 'audio',
-    'hits', 'hit', 'top', 'best', 'pop', 'music', 'songs', 'song',
-    'dance', 'chill', 'playlist', 'viral', 'workout', 'gym', 'party',
-    'electronic', 'rock', 'rap', 'hip', 'hop', 'latin', 'night', 'summer'
-  ]);
+  // 3. Query word relevance (using hoisted module-level Sets for zero GC churn)
+  const genericWords = GENERIC_QUERY_WORDS;
+  const CATEGORY_WORDS = CATEGORY_QUERY_WORDS;
   const qWords = qLower
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
@@ -254,11 +257,11 @@ async function searchInnerTube(query, limit = 50, fetchContinuation = false) {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Accept-Encoding': 'gzip, deflate, br',
+          'Accept-Encoding': 'gzip, deflate',
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
         },
         httpsAgent,
-        timeout: 3200
+        timeout: 4000
       }
     );
 
@@ -383,11 +386,11 @@ async function searchYouTubeMusic(query, limit = 35) {
       {
         headers: {
           'Content-Type': 'application/json',
-          'Accept-Encoding': 'gzip, deflate, br',
+          'Accept-Encoding': 'gzip, deflate',
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         },
         httpsAgent,
-        timeout: 3200
+        timeout: 4000
       }
     );
 
@@ -562,9 +565,9 @@ function mergeAndDeduplicateTracks(lists, limit = 60) {
 async function searchTracks(query, limit = 50) {
   if (!query || !query.trim()) return [];
   const trimmed = query.trim();
-  const normalizedKey = `${trimmed.toLowerCase()}:::${limit}`;
+  const normalizedKey = trimmed.toLowerCase();
 
-  // 1. Instant in-memory cache hit (0ms)
+  // 1. Instant in-memory cache hit (0ms) — shared across all limit sizes
   const cached = getCachedSearch(normalizedKey);
   if (cached && cached.length > 0) {
     return cached.slice(0, limit);
@@ -572,19 +575,20 @@ async function searchTracks(query, limit = 50) {
 
   // Deduplicate concurrent identical search requests
   if (inFlightSearches.has(normalizedKey)) {
-    return await inFlightSearches.get(normalizedKey);
+    const shared = await inFlightSearches.get(normalizedKey);
+    return shared.slice(0, limit);
   }
 
   const searchPromise = (async () => {
-    // For small internal resolution queries (limit <= 15), keep ultra-fast single-source YouTube Music lookup (~320ms)
+    // For small internal resolution queries (limit <= 15), fast single-source YouTube Music lookup (~320ms)
     if (limit <= 15) {
-      let fastResults = await searchYouTubeMusic(trimmed, limit);
+      let fastResults = await searchYouTubeMusic(trimmed, 20);
       if (fastResults.length < 3) {
-        const inner = await searchInnerTube(trimmed, limit, false);
-        fastResults = mergeAndDeduplicateTracks([fastResults, inner], limit);
+        const inner = await searchInnerTube(trimmed, 20, false);
+        fastResults = mergeAndDeduplicateTracks([fastResults, inner], 30);
       }
       if (fastResults.length === 0) {
-        fastResults = await searchYts(trimmed, limit);
+        fastResults = await searchYts(trimmed, 20);
       }
       if (fastResults.length > 0) {
         setCachedSearch(normalizedKey, fastResults);
@@ -592,22 +596,30 @@ async function searchTracks(query, limit = 50) {
       return fastResults;
     }
 
-    // 2. High-speed parallel YouTube engine (~320-420ms total):
-    // - YouTube Music Songs-Only (20 official studio masters, ~330ms, 194KB)
-    // - YouTube InnerTube Videos-Only (20 official clips & tracks, ~400ms, 301KB)
-    const [ytmRes, ytInner] = await Promise.all([
-      searchYouTubeMusic(trimmed, Math.min(25, limit)).catch(() => []),
-      searchInnerTube(trimmed, Math.min(25, limit), false).catch(() => [])
-    ]);
+    // 2. High-speed parallel YouTube engine with smart soft-deadline:
+    // If YouTube Music already delivered >= 12 studio tracks, wait at most 350ms more for InnerTube!
+    const ytmPromise = searchYouTubeMusic(trimmed, 25).catch(() => []);
+    const innerPromise = searchInnerTube(trimmed, 25, false).catch(() => []);
 
-    let results = mergeAndDeduplicateTracks([ytmRes, ytInner], limit);
+    const ytmRes = await ytmPromise;
+    let ytInner = [];
+    if (ytmRes.length >= 12) {
+      ytInner = await Promise.race([
+        innerPromise,
+        new Promise(resolve => setTimeout(() => resolve([]), 350))
+      ]);
+    } else {
+      ytInner = await innerPromise;
+    }
+
+    let results = mergeAndDeduplicateTracks([ytmRes, ytInner], 50);
 
     // 3. Fallback: only if primary fast search returned very few results (< 5)
     if (results.length < 5) {
       try {
-        const fallbackResults = await searchYts(trimmed, limit);
+        const fallbackResults = await searchYts(trimmed, 35);
         if (fallbackResults.length > 0) {
-          results = mergeAndDeduplicateTracks([results, fallbackResults], limit);
+          results = mergeAndDeduplicateTracks([results, fallbackResults], 50);
         }
       } catch (e) {}
     }
@@ -620,7 +632,8 @@ async function searchTracks(query, limit = 50) {
 
   inFlightSearches.set(normalizedKey, searchPromise);
   try {
-    return await searchPromise;
+    const out = await searchPromise;
+    return out.slice(0, limit);
   } finally {
     inFlightSearches.delete(normalizedKey);
   }
@@ -632,13 +645,17 @@ let cachedHomeCatalogTime = 0;
 let homeCatalogInFlight = null;
 const HOME_CATALOG_TTL = 1000 * 60 * 30;
 
-// Load persisted home catalog on boot for instant 0ms response even right after Render wake-up
+// Load persisted home catalog (or bundled seed catalog on fresh Render cold boot!) for instant 0ms response!
 try {
-  if (fs.existsSync(HOME_CATALOG_CACHE_FILE)) {
-    const raw = JSON.parse(fs.readFileSync(HOME_CATALOG_CACHE_FILE, 'utf8'));
+  const sourceFile = fs.existsSync(HOME_CATALOG_CACHE_FILE)
+    ? HOME_CATALOG_CACHE_FILE
+    : (fs.existsSync(SEED_HOME_CATALOG_FILE) ? SEED_HOME_CATALOG_FILE : null);
+  if (sourceFile) {
+    const raw = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
     if (raw && Array.isArray(raw.tracks) && raw.tracks.length > 0 && Array.isArray(raw.sections)) {
       cachedHomeCatalog = { tracks: raw.tracks, sections: raw.sections };
-      cachedHomeCatalogTime = Number(raw.timestamp) || 0;
+      // If loaded from bundled seed, mark timestamp 0 so it serves instantly in 0ms while refreshing quietly in background
+      cachedHomeCatalogTime = sourceFile === HOME_CATALOG_CACHE_FILE ? (Number(raw.timestamp) || 0) : 0;
     }
   }
 } catch (e) {}

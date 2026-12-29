@@ -3,6 +3,15 @@ import ReactDOM from 'react-dom/client';
 import App from './App.jsx';
 import './index.css';
 
+// Clean up any stale legacy Service Workers so returning users never run an old cached bundle
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.getRegistrations().then((regs) => {
+    for (const reg of regs) {
+      reg.unregister().catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);

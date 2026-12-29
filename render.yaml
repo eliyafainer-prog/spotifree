@@ -9,4 +9,6 @@ services:
         value: 5050
       - key: NODE_ENV
         value: production
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
     healthCheckPath: /health

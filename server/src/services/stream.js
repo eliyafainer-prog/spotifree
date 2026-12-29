@@ -19,6 +19,7 @@ const URL_CACHE_FILE = path.join(CACHE_DIR, 'url_cache.json');
 const MAX_CACHE_ENTRIES = 500;
 const urlCache = new Map();
 const inFlightRequests = new Map();
+let urlCacheDirty = false;
 
 function setBoundedCache(map, key, value) {
   if (!key) return;
@@ -27,6 +28,7 @@ function setBoundedCache(map, key, value) {
     map.delete(oldestKey);
   }
   map.set(key, value);
+  if (map === urlCache) urlCacheDirty = true;
 }
 
 function getSignedUrlExpirationMs(url) {
@@ -75,6 +77,8 @@ try {
 } catch (e) {}
 
 async function saveCachesToDisk() {
+  if (!urlCacheDirty) return;
+  urlCacheDirty = false;
   try {
     const urlObj = {};
     const now = Date.now();
@@ -102,7 +106,9 @@ function evictStreamCache(videoId, fallbackQuery) {
 // ============================================================================
 const PYTHON_BIN = process.env.PYTHON_BIN || (process.platform === 'win32' ? 'python' : 'python3');
 
+let cachedCookieFile = undefined;
 function findCookieFile() {
+  if (cachedCookieFile !== undefined) return cachedCookieFile;
   const candidates = [
     process.env.COOKIE_FILE,
     path.join(__dirname, '../cookies.txt'),
@@ -111,11 +117,17 @@ function findCookieFile() {
   ].filter(Boolean);
   for (const cp of candidates) {
     try {
-      if (fs.existsSync(cp) && fs.statSync(cp).size > 100) return cp;
+      if (fs.existsSync(cp) && fs.statSync(cp).size > 100) {
+        cachedCookieFile = cp;
+        return cp;
+      }
     } catch (e) {}
   }
+  cachedCookieFile = null;
   return null;
 }
+
+const IS_CLOUD_DATACENTER = Boolean(process.env.RENDER || process.env.RENDER_EXTERNAL_URL || process.env.NODE_ENV === 'production');
 
 // Fast cloud-IP bot-gate circuit breaker: avoids wasting 20s retrying yt-dlp when YouTube blocks datacenter IP
 let cloudBotGateUntil = 0;
@@ -439,15 +451,16 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       }
     }
 
-    if (!effectiveMeta.title && isVideoId) {
-      const oembed = await fetchVideoMetaFromOembed(videoId);
-      if (oembed) {
-        effectiveMeta.title = oembed.title || '';
-        effectiveMeta.artist = oembed.artist || '';
-      }
-    }
-
     let streamUrl = null;
+    const hasCookieFile = Boolean(findCookieFile());
+
+    // 0. Instant 0ms fast-fail when cloud datacenter IP is already known YouTube-bot-gated (no cookies):
+    // lets the browser launch client-side YouTube playback immediately instead of stalling 10s!
+    if (isVideoId && !hasCookieFile && cloudBotGateUntil > Date.now()) {
+      const err = new Error('YOUTUBE_BOT_GATE');
+      err.statusCode = 503;
+      throw err;
+    }
 
     // 1. Resolve legacy / Spotify track IDs (e.g. sp_...) to an official 11-char YouTube videoId first
     if (!isVideoId && (effectiveMeta.title || effectiveQuery)) {
@@ -466,32 +479,30 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       } catch (e) {}
     }
 
-    // 2. Primary Official Studio Engine: Direct YouTube M4A (itag=140) on the EXACT videoId (~180ms)
+    // 2. Primary Official Studio Engine: Direct YouTube M4A (itag=140) on the EXACT videoId (~140-220ms)
     if (isVideoId) {
       try {
         streamUrl = await extractYoutubeDirectVisionOs(videoId, effectiveMeta);
       } catch (e) {}
     }
 
-    const hasCookieFile = Boolean(findCookieFile());
-    const inBotGateCooldown = !hasCookieFile && cloudBotGateUntil > Date.now();
-
-    // Fast fail if Render datacenter IP is already known YouTube-bot-gated and VisionOS returned LOGIN_REQUIRED:
-    // lets the browser seamlessly switch to client-side YouTube player in <400ms instead of stalling 20s!
-    if (!streamUrl && isVideoId && effectiveMeta._visionOsBotGated && inBotGateCooldown) {
+    // If YouTube bot-gated VisionOS on a cloud datacenter IP without cookies, trip cooldown immediately!
+    // Spawning anonymous Python yt-dlp on a 0.1 vCPU datacenter IP always hits the same bot wall and wastes 6-10s.
+    if (!streamUrl && isVideoId && effectiveMeta._visionOsBotGated && !hasCookieFile && IS_CLOUD_DATACENTER) {
+      cloudBotGateUntil = Date.now() + 10 * 60 * 1000;
       const err = new Error('YOUTUBE_BOT_GATE');
       err.statusCode = 503;
       throw err;
     }
 
-    // 3. Direct yt-dlp fallback on the EXACT videoId before trying alternative videos
+    // 3. Direct yt-dlp fallback on the EXACT videoId (runs locally or when COOKIE_FILE is configured on cloud)
     if (!streamUrl && isVideoId) {
       try {
         const ytdlpRes = await extractYoutubeYtDlpDetailed(videoId);
         if (ytdlpRes.url) {
           streamUrl = ytdlpRes.url;
         } else if (ytdlpRes.botGated && !hasCookieFile) {
-          cloudBotGateUntil = Date.now() + 3 * 60 * 1000;
+          cloudBotGateUntil = Date.now() + 10 * 60 * 1000;
           const err = new Error('YOUTUBE_BOT_GATE');
           err.statusCode = 503;
           throw err;
@@ -501,8 +512,15 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
       }
     }
 
-    // 4. Capped self-healing search (max 2 candidates) if exact videoId was genuinely unavailable (not bot-gated)
+    // 4. Capped self-healing search (max 2 candidates) ONLY if exact videoId was genuinely unavailable (not bot-gated)
     if (!streamUrl && !(effectiveMeta._visionOsBotGated && cloudBotGateUntil > Date.now())) {
+      if (!effectiveMeta.title && isVideoId) {
+        const oembed = await fetchVideoMetaFromOembed(videoId);
+        if (oembed) {
+          effectiveMeta.title = oembed.title || '';
+          effectiveMeta.artist = oembed.artist || '';
+        }
+      }
       try {
         const { searchInnerTube, searchYouTubeMusic } = require('./search');
         const qToUse = effectiveQuery || `${effectiveMeta.artist} ${effectiveMeta.title}`.trim();
@@ -570,6 +588,8 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
  */
 async function prefetchTracks(tracks) {
   if (!Array.isArray(tracks)) return;
+  // Never spawn background extractions when cloud IP is currently YouTube-bot-gated
+  if (!findCookieFile() && cloudBotGateUntil > Date.now()) return;
   for (const track of tracks.slice(0, 2)) {
     if (!track) continue;
     const vid = track.streamableId || track.id;
@@ -663,7 +683,7 @@ function stripStypSidx(buf) {
  * because YouTube CDN returns HTTP 403 on open-ended "bytes=0-" requests for VisionOS streams
  * while returning 206 Partial Content reliably for bounded "bytes=start-end" requests!
  */
-function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize = 1048576) {
+function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize = 2097152) {
   const clenMatch = String(targetUrl || '').match(/[?&]clen=(\d+)/);
   const totalBytes = clenMatch ? parseInt(clenMatch[1], 10) : 0;
 
@@ -851,10 +871,14 @@ async function pipeHlsInNode(m3u8Url, req, res) {
  */
 async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) {
   let upstreamStream = null;
+  const upstreamAbort = new AbortController();
 
   res.on('close', () => {
-    if (!res.writableEnded && upstreamStream && typeof upstreamStream.destroy === 'function') {
-      upstreamStream.destroy();
+    if (!res.writableEnded) {
+      upstreamAbort.abort();
+      if (upstreamStream && typeof upstreamStream.destroy === 'function') {
+        upstreamStream.destroy();
+      }
     }
   });
 
@@ -891,6 +915,7 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
       responseType: 'stream',
       headers,
       httpsAgent,
+      signal: upstreamAbort.signal,
       timeout: 12000,
       decompress: false,
       maxRedirects: 5,
@@ -918,13 +943,16 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
             responseType: 'stream',
             headers,
             httpsAgent,
+            signal: upstreamAbort.signal,
             timeout: 12000,
             decompress: false,
             maxRedirects: 5,
             validateStatus: () => true
           });
         }
-      } catch (e) {}
+      } catch (retryErr) {
+        if (retryErr?.statusCode === 503) throw retryErr;
+      }
     }
 
     if (response.status >= 200 && response.status < 400) {

@@ -182,8 +182,10 @@ router.post('/import', async (req, res) => {
   }
 
   const shouldRefresh = Boolean(
-    forceRefresh !== false &&
-    (forceRefresh || refresh || req.query.refresh === 'true' || req.query.forceRefresh === 'true' || true)
+    forceRefresh === true ||
+    refresh === true ||
+    req.query.refresh === 'true' ||
+    req.query.forceRefresh === 'true'
   );
 
   try {

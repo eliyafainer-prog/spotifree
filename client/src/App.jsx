@@ -30,7 +30,7 @@ import {
 
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useMediaSession } from './hooks/useMediaSession';
-import { searchTracks, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
+import { searchTracks, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, isHomeCatalogCacheFresh, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
 import {
   getLikedSongs,
   toggleLikeSong,
@@ -490,6 +490,11 @@ export default function App() {
         });
     };
 
+    // Skip immediate network fetch if localStorage already has a fresh home catalog (<10 min old)
+    if (isHomeCatalogCacheFresh()) {
+      return;
+    }
+
     loadCatalog(1);
 
     return () => {
@@ -507,9 +512,9 @@ export default function App() {
 
     prefetchNextTracks(activePl.tracks.slice(0, 4));
 
-    const isAlbumPlaylist = activePl.type?.toLowerCase() === 'album';
+    // Only resolve legacy Spotify tracks that lack a valid 11-char YouTube ID (never spam /api/resolve on valid YT tracks!)
     const unverified = activePl.tracks.filter(
-      t => t.id?.startsWith('sp_') || !t.studioResolvedV7 || !t.thumbnail || (!isAlbumPlaylist && t.hasCustomArtwork === false) || (!isAlbumPlaylist && t.thumbnail === activePl.cover && !t.hasCustomArtwork)
+      t => !(/^[a-zA-Z0-9_-]{11}$/.test(String(t.streamableId || t.id || '')))
     );
 
     if (unverified.length > 0) {
@@ -638,7 +643,7 @@ export default function App() {
       searchAbortRef.current = controller;
 
       setIsSearching(true);
-      searchTracks(trimmed, 60, controller.signal)
+      searchTracks(trimmed, 35, controller.signal)
         .then(results => {
           if (searchSeqRef.current !== seq) return;
           setSearchResults(results);
@@ -650,7 +655,7 @@ export default function App() {
         .finally(() => {
           if (searchSeqRef.current === seq) setIsSearching(false);
         });
-    }, 150);
+    }, 240);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
@@ -1366,7 +1371,6 @@ export default function App() {
                           <div
                             key={`${section.id}_${track.id || idx}`}
                             onClick={() => handlePlayTrack(track, section.tracks, idx)}
-                            onMouseEnter={() => prefetchNextTracks([track])}
                             className="w-[152px] sm:w-[172px] flex-shrink-0 sm:p-2.5 rounded-md sm:hover:bg-[#181818] flex flex-col gap-1.5 group cursor-pointer transition-all duration-200"
                           >
                             <div className="relative aspect-square w-full rounded-[6px] overflow-hidden bg-[#282828] shadow-md">
@@ -1471,7 +1475,6 @@ export default function App() {
                             <div
                               key={track.id || idx}
                               onClick={() => handlePlayTrack(track, trendingTracks, idx)}
-                              onMouseEnter={() => prefetchNextTracks([track])}
                               className="w-[152px] sm:w-auto flex-shrink-0 sm:p-2.5 rounded-md sm:hover:bg-[#181818] flex flex-col gap-1.5 group cursor-pointer transition-all duration-200"
                             >
                               <div className="relative aspect-square w-full rounded-[6px] overflow-hidden bg-[#282828] shadow-md">
