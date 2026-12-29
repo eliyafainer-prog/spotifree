@@ -654,8 +654,10 @@ try {
     const raw = JSON.parse(fs.readFileSync(sourceFile, 'utf8'));
     if (raw && Array.isArray(raw.tracks) && raw.tracks.length > 0 && Array.isArray(raw.sections)) {
       cachedHomeCatalog = { tracks: raw.tracks, sections: raw.sections };
-      // If loaded from bundled seed, mark timestamp 0 so it serves instantly in 0ms while refreshing quietly in background
-      cachedHomeCatalogTime = sourceFile === HOME_CATALOG_CACHE_FILE ? (Number(raw.timestamp) || 0) : 0;
+      // If loaded from bundled seed, give a 5-minute boot grace period so immediate user searches get 100% CPU priority
+      cachedHomeCatalogTime = sourceFile === HOME_CATALOG_CACHE_FILE
+        ? (Number(raw.timestamp) || Date.now())
+        : (Date.now() - HOME_CATALOG_TTL + 5 * 60 * 1000);
     }
   }
 } catch (e) {}

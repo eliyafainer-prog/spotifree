@@ -154,6 +154,6 @@ app.listen(PORT, '0.0.0.0', () => {
   }
   // Pre-warm YouTube VisitorId immediately (saves ~200ms on first song click!)
   getYoutubeVisitorId().catch(() => {});
-  // Gently warm the home catalog in the background 5s after boot so immediate user requests get 100% CPU priority
-  setTimeout(() => warmHomeCatalog(), 5000);
+  // Refresh home catalog gently 2 minutes after boot so immediate wake-up searches get 100% of Render's CPU
+  setTimeout(() => warmHomeCatalog(), 120000);
 });
