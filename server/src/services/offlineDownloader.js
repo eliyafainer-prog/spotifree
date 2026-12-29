@@ -330,8 +330,8 @@ async function pipeHlsDownload(m3u8Url, req, res) {
  */
 async function pipeOfflineDownload(videoId, req, res, fallbackQuery = null, meta = null) {
   let upstreamStream = null;
-  req.on('close', () => {
-    if (upstreamStream && typeof upstreamStream.destroy === 'function') {
+  res.on('close', () => {
+    if (!res.writableEnded && upstreamStream && typeof upstreamStream.destroy === 'function') {
       upstreamStream.destroy();
     }
   });
@@ -350,7 +350,9 @@ async function pipeOfflineDownload(videoId, req, res, fallbackQuery = null, meta
     // and stream the entire complete audio file as a single 200 OK response!
     if (isGoogleVideo && !range) {
       let aborted = false;
-      req.on('close', () => { aborted = true; });
+      res.on('close', () => {
+        if (!res.writableEnded) aborted = true;
+      });
 
       const CHUNK_SIZE = 1048576; // 1MB per chunk
       const clenMatch = streamUrl.match(/[?&]clen=(\d+)/);

@@ -852,8 +852,8 @@ async function pipeHlsInNode(m3u8Url, req, res) {
 async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) {
   let upstreamStream = null;
 
-  req.on('close', () => {
-    if (upstreamStream && typeof upstreamStream.destroy === 'function') {
+  res.on('close', () => {
+    if (!res.writableEnded && upstreamStream && typeof upstreamStream.destroy === 'function') {
       upstreamStream.destroy();
     }
   });
