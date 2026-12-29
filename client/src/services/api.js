@@ -234,9 +234,46 @@ async function fetchWithFailover(apiPath, options = {}) {
   }
 }
 
-// In-Memory Client Caches for 0ms repeat searches and resolutions
+// In-Memory + SessionStorage Client Caches for 0ms repeat searches and instant Home startup
+const SEARCH_CACHE_SESSION_KEY = 'spotifree_search_cache_v2';
+const HOME_CATALOG_STORAGE_KEY = 'spotifree_home_catalog_v2';
 const clientSearchCache = new Map();
 const clientResolveCache = new Map();
+
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    const saved = JSON.parse(sessionStorage.getItem(SEARCH_CACHE_SESSION_KEY) || '{}');
+    if (saved && typeof saved === 'object') {
+      for (const [k, v] of Object.entries(saved)) {
+        if (Array.isArray(v) && v.length > 0) clientSearchCache.set(k, v);
+      }
+    }
+  }
+} catch (e) {}
+
+function persistSearchCache() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const entries = [...clientSearchCache.entries()].slice(-35);
+    sessionStorage.setItem(SEARCH_CACHE_SESSION_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (e) {}
+}
+
+/**
+ * Synchronous 0ms Home Catalog read from localStorage so the Home screen renders instantaneously on boot
+ */
+export function getCachedHomeCatalogSync() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(HOME_CATALOG_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed && Array.isArray(parsed.tracks) && parsed.tracks.length > 0) {
+      return { tracks: parsed.tracks, sections: Array.isArray(parsed.sections) ? parsed.sections : [] };
+    }
+  } catch (e) {}
+  return null;
+}
 
 /**
  * Search tracks with client-side caching & instant failover
@@ -261,7 +298,10 @@ export async function searchTracks(query, limit = 60, signal = undefined) {
     const oldest = clientSearchCache.keys().next().value;
     clientSearchCache.delete(oldest);
   }
-  clientSearchCache.set(key, tracks);
+  if (tracks.length > 0) {
+    clientSearchCache.set(key, tracks);
+    persistSearchCache();
+  }
 
   return tracks;
 }
@@ -273,10 +313,20 @@ export async function getHomeCatalog() {
   const res = await fetchWithFailover('/api/trending');
   if (!res.ok) throw new Error('Failed to fetch catalog');
   const data = await res.json();
-  return {
+  const result = {
     tracks: data.tracks || [],
     sections: data.sections || []
   };
+  if (result.tracks.length > 0) {
+    try {
+      localStorage.setItem(HOME_CATALOG_STORAGE_KEY, JSON.stringify({
+        timestamp: Date.now(),
+        tracks: result.tracks,
+        sections: result.sections
+      }));
+    } catch (e) {}
+  }
+  return result;
 }
 
 /**

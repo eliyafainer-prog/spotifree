@@ -980,6 +980,7 @@ async function pipeStream(videoId, req, res, fallbackQuery = null, meta = null) 
 module.exports = {
   getAudioStreamUrl,
   extractYoutubeDirectVisionOs,
+  getYoutubeVisitorId,
   pipeStream,
   pipeHlsInNode,
   prefetchTracks,

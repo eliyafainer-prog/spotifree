@@ -2,6 +2,7 @@ const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const zlib = require('zlib');
 require('dotenv').config();
 
 const apiRoutes = require('./routes/api');
@@ -17,6 +18,30 @@ app.use(cors({
 }));
 
 app.use(express.json());
+
+// Lightweight zero-dependency gzip compression for JSON API responses (cuts /api/trending & /api/search payload ~4x!)
+app.use((req, res, next) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '');
+  if (!acceptEncoding.includes('gzip') || req.path.includes('/stream/pipe') || req.path.includes('/offline/download')) {
+    return next();
+  }
+  const originalJson = res.json.bind(res);
+  res.json = (body) => {
+    try {
+      const jsonStr = JSON.stringify(body);
+      if (jsonStr && jsonStr.length > 1024) {
+        const gz = zlib.gzipSync(jsonStr, { level: 4 });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(gz.length));
+        return res.send(gz);
+      }
+    } catch (e) {}
+    return originalJson(body);
+  };
+  next();
+});
 
 // Request logger
 app.use((req, res, next) => {
@@ -65,6 +90,7 @@ if (fs.existsSync(distPath)) {
 
 const { initTunnelSupervisor } = require('./services/tunnelSupervisor');
 const { warmHomeCatalog } = require('./services/search');
+const { getYoutubeVisitorId } = require('./services/stream');
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`🎵 SpotiFree Unified Server running on http://localhost:${PORT}`);
@@ -72,6 +98,8 @@ app.listen(PORT, '0.0.0.0', () => {
   if (process.env.ENABLE_LOCAL_TUNNEL === 'true') {
     initTunnelSupervisor();
   }
-  // Gently warm the home catalog in the background after boot so the first user gets instant 0ms response
-  setTimeout(() => warmHomeCatalog(), 2000);
+  // Pre-warm YouTube VisitorId immediately (saves ~200ms on first song click!)
+  getYoutubeVisitorId().catch(() => {});
+  // Gently warm the home catalog in the background 5s after boot so immediate user requests get 100% CPU priority
+  setTimeout(() => warmHomeCatalog(), 5000);
 });

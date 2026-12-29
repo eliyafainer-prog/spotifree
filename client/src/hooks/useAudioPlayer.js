@@ -88,7 +88,7 @@ export function useAudioPlayer() {
   const isFetchingSmartRef = useRef(false);
   const isTransitioningRef = useRef(false);
   const retryCountRef = useRef(0);
-  const serverPipeUnhealthyRef = useRef(false);
+  const serverPipeBotGatedUntilRef = useRef(0);
   const ytEmbedFallbackTriedRef = useRef(new Set());
 
   const queueRef = useRef(queue);
@@ -188,7 +188,7 @@ export function useAudioPlayer() {
     const handlePlay = () => {
       if (activeEngineRef.current === 'audio') {
         isTransitioningRef.current = false;
-        serverPipeUnhealthyRef.current = false;
+        serverPipeBotGatedUntilRef.current = 0;
         setIsPlaying(true);
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
@@ -281,8 +281,8 @@ export function useAudioPlayer() {
 
       // If server pipe already failed earlier in this session (e.g. cloud datacenter YouTube bot-gate),
       // fail over IMMEDIATELY to client YouTube player instead of wasting seconds retrying the server proxy!
-      if (canFailoverToClientYT && (serverPipeUnhealthyRef.current || retryCountRef.current >= 1)) {
-        serverPipeUnhealthyRef.current = true;
+      if (canFailoverToClientYT && (serverPipeBotGatedUntilRef.current > Date.now() || retryCountRef.current >= 1)) {
+        serverPipeBotGatedUntilRef.current = Date.now() + 5 * 60 * 1000;
         console.log('Instant failover to client YouTube player for reliable playback...');
         playViaYouTubePlayerRef.current(track);
         return;
@@ -310,12 +310,12 @@ export function useAudioPlayer() {
               audioRef.current.currentTime = savedPos;
             }
           }).catch(() => {});
-        }, 250);
+        }, 200);
         return;
       }
 
       if (canFailoverToClientYT) {
-        serverPipeUnhealthyRef.current = true;
+        serverPipeBotGatedUntilRef.current = Date.now() + 5 * 60 * 1000;
         playViaYouTubePlayerRef.current(track);
         return;
       }
@@ -643,6 +643,18 @@ export function useAudioPlayer() {
    */
   const playViaAudioElement = useCallback((track, sessionId) => {
     if (!track) return;
+
+    // 0ms fast-path on bot-gated cloud servers: skip doomed 503 round-trip and start client YT player immediately!
+    if (
+      !track.audioBlob &&
+      serverPipeBotGatedUntilRef.current > Date.now() &&
+      typeof playViaYouTubePlayerRef.current === 'function' &&
+      typeof navigator !== 'undefined' &&
+      navigator.onLine
+    ) {
+      playViaYouTubePlayerRef.current(track);
+      return;
+    }
 
     const currentSession = sessionId || ++playSessionIdRef.current;
     retryCountRef.current = 0;

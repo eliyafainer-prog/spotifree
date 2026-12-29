@@ -30,7 +30,7 @@ import {
 
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useMediaSession } from './hooks/useMediaSession';
-import { searchTracks, getTrendingTracks, getHomeCatalog, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
+import { searchTracks, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
 import {
   getLikedSongs,
   toggleLikeSong,
@@ -228,11 +228,12 @@ export default function App() {
     } catch (e) {}
   }, []);
 
-  // Trending tracks & multi-shelf catalog for Home view
-  const [trendingTracks, setTrendingTracks] = useState([]);
-  const [catalogSections, setCatalogSections] = useState([]);
+  // Trending tracks & multi-shelf catalog for Home view (instant 0ms hydration from localStorage cache)
+  const initialCachedHome = useRef(getCachedHomeCatalogSync()).current;
+  const [trendingTracks, setTrendingTracks] = useState(() => initialCachedHome?.tracks || []);
+  const [catalogSections, setCatalogSections] = useState(() => initialCachedHome?.sections || []);
   const [showAllTrending, setShowAllTrending] = useState(false);
-  const [isTrendingLoading, setIsTrendingLoading] = useState(false);
+  const [isTrendingLoading, setIsTrendingLoading] = useState(() => !(initialCachedHome?.tracks?.length > 0));
 
   // Modals & Panels
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -462,7 +463,9 @@ export default function App() {
     let retryTimer = null;
 
     const loadCatalog = (attempt = 1) => {
-      setIsTrendingLoading(true);
+      if (!(initialCachedHome?.tracks?.length > 0)) {
+        setIsTrendingLoading(true);
+      }
       getHomeCatalog()
         .then(catalog => {
           if (!isMounted) return;
@@ -611,7 +614,7 @@ export default function App() {
   const searchSeqRef = useRef(0);
   const searchAbortRef = useRef(null);
 
-  // Live debounced search as the user types (220ms for snappy instant feedback)
+  // Live debounced search as the user types (150ms for ultra-snappy Spotify-grade responsiveness)
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
@@ -647,7 +650,7 @@ export default function App() {
         .finally(() => {
           if (searchSeqRef.current === seq) setIsSearching(false);
         });
-    }, 220);
+    }, 150);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
