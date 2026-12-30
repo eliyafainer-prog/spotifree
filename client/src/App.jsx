@@ -40,7 +40,7 @@ import {
 
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useMediaSession } from './hooks/useMediaSession';
-import { searchTracks, getSearchSuggestions, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, isHomeCatalogCacheFresh, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
+import { searchTracks, getCachedSearchSync, prefetchSearch, getSearchSuggestions, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, isHomeCatalogCacheFresh, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
 import {
   getLikedSongs,
   toggleLikeSong,
@@ -766,7 +766,7 @@ export default function App() {
         if (hay.includes(q)) {
           seen.add(key);
           matches.push(t);
-          if (matches.length >= 4) return matches;
+          if (matches.length >= 12) return matches;
         }
       }
     }
@@ -785,7 +785,7 @@ export default function App() {
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  // Ultra-fast ~90ms YouTube live autocomplete suggestions while typing
+  // Ultra-fast ~45ms YouTube live autocomplete suggestions + speculative #1 prefetch
   useEffect(() => {
     const trimmed = searchQuery.trim();
     const lower = trimmed.toLowerCase();
@@ -810,15 +810,17 @@ export default function App() {
           if (!controller.signal.aborted) {
             setSearchSuggestions(list);
             setHighlightedSuggestIdx(-1);
+            // Speculatively warm #1 suggestion into client RAM so Enter/click renders in 0ms!
+            if (list[0]) prefetchSearch(list[0], 35);
           }
         })
         .catch(() => {});
-    }, 90);
+    }, 45);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // Live debounced search as the user types (220ms) with consistent limit=35
+  // Spotify-speed live search: 0ms synchronous cache hit, 0ms instant local preview, 120ms debounce for network
   useEffect(() => {
     const trimmed = searchQuery.trim();
     const lower = trimmed.toLowerCase();
@@ -833,6 +835,18 @@ export default function App() {
     }
 
     if (trimmed.length < 2) {
+      setIsSearching(false);
+      return;
+    }
+
+    // 0ms instant cache hit (including prefetched suggestions and persisted localStorage cache!)
+    const instantCached = getCachedSearchSync(trimmed, 35);
+    if (instantCached && instantCached.length > 0) {
+      searchSeqRef.current++;
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+      activeSearchQueryRef.current = lower;
+      lastCompletedQueryRef.current = lower;
+      setSearchResults(instantCached);
       setIsSearching(false);
       return;
     }
@@ -856,6 +870,12 @@ export default function App() {
           if (searchSeqRef.current !== seq) return;
           lastCompletedQueryRef.current = lower;
           setSearchResults(results);
+          // Warm Top 2 stream URLs on local non-gated servers for instant click-to-audio!
+          if (results.length > 0) {
+            setTimeout(() => {
+              if (searchSeqRef.current === seq) prefetchNextTracks(results.slice(0, 2));
+            }, 250);
+          }
         })
         .catch(err => {
           if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
@@ -865,7 +885,7 @@ export default function App() {
         .finally(() => {
           if (searchSeqRef.current === seq) setIsSearching(false);
         });
-    }, 220);
+    }, 120);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
@@ -881,6 +901,18 @@ export default function App() {
     setHighlightedSuggestIdx(-1);
     setActiveSearchFilter('all');
     addRecentSearch(trimmed);
+
+    // 0ms synchronous cache/prefetch hit!
+    const instantCached = getCachedSearchSync(trimmed, 35);
+    if (instantCached && instantCached.length > 0) {
+      searchSeqRef.current++;
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+      activeSearchQueryRef.current = lower;
+      lastCompletedQueryRef.current = lower;
+      setSearchResults(instantCached);
+      setIsSearching(false);
+      return;
+    }
 
     // Avoid redundant duplicate network request if exact query is already loaded or in-flight
     if (
@@ -902,6 +934,11 @@ export default function App() {
       if (searchSeqRef.current !== seq) return;
       lastCompletedQueryRef.current = lower;
       setSearchResults(results);
+      if (results.length > 0) {
+        setTimeout(() => {
+          if (searchSeqRef.current === seq) prefetchNextTracks(results.slice(0, 2));
+        }, 250);
+      }
     } catch (err) {
       if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
       if (activeSearchQueryRef.current === lower) activeSearchQueryRef.current = '';
@@ -1167,10 +1204,18 @@ export default function App() {
                   } else if (e.key === 'ArrowDown' && searchSuggestions.length > 0) {
                     e.preventDefault();
                     setIsSuggestOpen(true);
-                    setHighlightedSuggestIdx(prev => (prev + 1) % searchSuggestions.length);
+                    setHighlightedSuggestIdx(prev => {
+                      const next = (prev + 1) % searchSuggestions.length;
+                      if (searchSuggestions[next]) prefetchSearch(searchSuggestions[next], 35);
+                      return next;
+                    });
                   } else if (e.key === 'ArrowUp' && searchSuggestions.length > 0) {
                     e.preventDefault();
-                    setHighlightedSuggestIdx(prev => (prev <= 0 ? searchSuggestions.length - 1 : prev - 1));
+                    setHighlightedSuggestIdx(prev => {
+                      const next = prev <= 0 ? searchSuggestions.length - 1 : prev - 1;
+                      if (searchSuggestions[next]) prefetchSearch(searchSuggestions[next], 35);
+                      return next;
+                    });
                   }
                 }}
                 onChange={(e) => {
@@ -1216,6 +1261,7 @@ export default function App() {
                       <button
                         key={sug}
                         type="button"
+                        onMouseEnter={() => prefetchSearch(sug, 35)}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           setSearchQuery(sug);
@@ -1861,13 +1907,17 @@ export default function App() {
 
             {/* ==================== VIEW: SEARCH ==================== */}
             {currentView === 'search' && (() => {
-              const studioTracks = searchResults.filter(t => t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com'));
-              const videoTracks = searchResults.filter(t => !(t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com')));
+              // 0ms Instant Local Preview: show local/catalog matches immediately while fresh YouTube results load!
+              const displayedSearchPool = (searchResults.length > 0)
+                ? searchResults
+                : (isSearching && instantLocalMatches.length > 0 ? instantLocalMatches : []);
+              const studioTracks = displayedSearchPool.filter(t => t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com'));
+              const videoTracks = displayedSearchPool.filter(t => !(t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com')));
               const filteredResults = activeSearchFilter === 'studio'
                 ? studioTracks
                 : activeSearchFilter === 'videos'
                 ? videoTracks
-                : searchResults;
+                : displayedSearchPool;
               const recentLowerSet = new Set(recentSearches.map(r => r.toLowerCase()));
               const trendingSuggestions = [
                 'פאר טסי', 'עומר אדם', 'אושר כהן', 'טונה', 'עדן חסון',
@@ -1963,8 +2013,8 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Spotify-Style Skeleton Shimmer Loader while searching */}
-                {isSearching && searchResults.length === 0 ? (
+                {/* Spotify-Style Skeleton Shimmer Loader while searching (only if no 0ms local matches exist) */}
+                {isSearching && displayedSearchPool.length === 0 ? (
                   <div className="flex flex-col gap-5 animate-pulse">
                     <div className="flex items-center gap-2">
                       <div className="h-7 w-20 rounded-full bg-white/10" />
@@ -1991,7 +2041,7 @@ export default function App() {
                       ))}
                     </div>
                   </div>
-                ) : searchResults.length > 0 ? (
+                ) : displayedSearchPool.length > 0 ? (
                   <div className="flex flex-col gap-6">
                     {/* Meaningful Filter Pills & Play All Action */}
                     <div className="flex items-center gap-2 flex-wrap">
@@ -2003,7 +2053,7 @@ export default function App() {
                             : 'bg-[#222222] text-[#b3b3b3] hover:text-white hover:bg-[#2c2c2c]'
                         }`}
                       >
-                        הכל ({searchResults.length})
+                        הכל ({displayedSearchPool.length})
                       </button>
                       {studioTracks.length > 0 && (
                         <button

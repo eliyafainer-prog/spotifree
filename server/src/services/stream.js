@@ -129,6 +129,25 @@ const IS_CLOUD_DATACENTER = Boolean(process.env.RENDER || process.env.RENDER_EXT
 // Fast cloud-IP bot-gate circuit breaker: avoids wasting 20s retrying yt-dlp when YouTube blocks datacenter IP
 let cloudBotGateUntil = 0;
 
+function isCloudBotGated() {
+  return !findCookieFile() && cloudBotGateUntil > Date.now();
+}
+
+/**
+ * Silent one-time cloud datacenter probe at boot: detects immediately if Render IP is YouTube-bot-gated
+ * so clients get X-Stream-Mode: client-yt BEFORE the user's first Play click (eliminates 503 round-trip!).
+ */
+async function probeCloudBotGateOnBoot() {
+  if (!IS_CLOUD_DATACENTER || findCookieFile()) return;
+  try {
+    const meta = {};
+    const url = await extractYoutubeDirectVisionOs('4NRXx6U8ABQ', meta);
+    if (!url && meta._visionOsBotGated) {
+      cloudBotGateUntil = Date.now() + 30 * 60 * 1000;
+    }
+  } catch (e) {}
+}
+
 /**
  * Fast direct yt-dlp fallback engine for extracting official YouTube audio streams
  * Returns { url, botGated }
@@ -696,7 +715,7 @@ function stripStypSidx(buf) {
  * because YouTube CDN returns HTTP 403 on open-ended "bytes=0-" requests for VisionOS streams
  * while returning 206 Partial Content reliably for bounded "bytes=start-end" requests!
  */
-function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize = 2097152) {
+function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize = 524288) {
   const clenMatch = String(targetUrl || '').match(/[?&]clen=(\d+)/);
   const totalBytes = clenMatch ? parseInt(clenMatch[1], 10) : 0;
 
@@ -713,14 +732,9 @@ function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize
     }
   }
 
-  // Faster first-frame startup: initial bytes=0- probe only fetches 512KB (contains MP4 moov + opening audio)
-  // while subsequent sequential chunks fetch 1.5MB for smooth streaming without wasted egress on skip/seek!
-  const effectiveChunk = (start === 0 && end === null) ? Math.min(chunkSize, 524288) : chunkSize;
-
-  if (end === null || isNaN(end) || end < start) {
-    end = start + effectiveChunk - 1;
-  } else if (end - start + 1 > effectiveChunk * 2) {
-    end = start + effectiveChunk - 1;
+  // Strictly enforce <= 512KB per googlevideo.com Range chunk: YouTube CDN returns HTTP 403 on larger chunks!
+  if (end === null || isNaN(end) || end < start || (end - start + 1) > chunkSize) {
+    end = start + chunkSize - 1;
   }
 
   if (totalBytes > 0 && end >= totalBytes) {
@@ -1026,6 +1040,8 @@ module.exports = {
   getAudioStreamUrl,
   extractYoutubeDirectVisionOs,
   getYoutubeVisitorId,
+  isCloudBotGated,
+  probeCloudBotGateOnBoot,
   pipeStream,
   pipeHlsInNode,
   prefetchTracks,

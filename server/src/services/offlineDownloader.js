@@ -372,7 +372,7 @@ async function pipeOfflineDownload(videoId, req, res, fallbackQuery = null, meta
         if (!res.writableEnded) aborted = true;
       });
 
-      const CHUNK_SIZE = 1048576; // 1MB per chunk
+      const CHUNK_SIZE = 524288; // 512KB max per googlevideo.com chunk (avoids YouTube CDN HTTP 403 on larger ranges!)
       const clenMatch = streamUrl.match(/[?&]clen=(\d+)/);
       let totalBytes = clenMatch ? parseInt(clenMatch[1], 10) : 0;
       let offset = 0;

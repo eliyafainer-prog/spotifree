@@ -637,6 +637,20 @@ const MAX_SUGGEST_CACHE = 500;
 const SUGGEST_TTL = 1000 * 60 * 60;
 const SUGGEST_JUNK_RE = /\b(karaoke|reaction|slowed|sped up|1 hour|10 hours|roblox|fortnite|minecraft|tutorial|piano cover|guitar lesson|קאבר|ריאקשן|קריוקי)\b/i;
 
+// Speculative background search prefetcher (max 1 concurrent so Render 0.1 vCPU never spikes)
+let activeSpeculativePrefetch = 0;
+function triggerSpeculativeSearchPrefetch(topSuggestion) {
+  if (!topSuggestion || activeSpeculativePrefetch >= 1) return;
+  const key = String(topSuggestion).trim().toLowerCase();
+  if (key.length < 3 || getCachedSearch(key) || inFlightSearches.has(key)) return;
+  activeSpeculativePrefetch++;
+  searchTracks(topSuggestion, 35)
+    .catch(() => {})
+    .finally(() => {
+      activeSpeculativePrefetch = Math.max(0, activeSpeculativePrefetch - 1);
+    });
+}
+
 async function getSearchSuggestions(query) {
   const trimmed = String(query || '').trim();
   if (trimmed.length < 2) return [];
@@ -646,6 +660,7 @@ async function getSearchSuggestions(query) {
   if (cached && (Date.now() - cached.ts < SUGGEST_TTL)) {
     suggestCache.delete(key);
     suggestCache.set(key, cached);
+    if (cached.list[0]) triggerSpeculativeSearchPrefetch(cached.list[0]);
     return cached.list;
   }
 
@@ -678,6 +693,8 @@ async function getSearchSuggestions(query) {
         suggestCache.delete(suggestCache.keys().next().value);
       }
       suggestCache.set(key, { list, ts: Date.now() });
+      // Speculatively warm #1 suggestion in server RAM while user reads the dropdown -> 1ms Enter/click!
+      if (list[0]) triggerSpeculativeSearchPrefetch(list[0]);
       return list;
     } catch (e) {
       return [];
@@ -750,21 +767,30 @@ async function searchTracks(query, limit = 50) {
     // Wait for whichever finishes first
     await Promise.race([ytmPromise, innerPromise]);
 
-    if (ytmDone && ytmRes.length >= 10 && !innerDone) {
-      // YTM already delivered studio tracks: give InnerTube 250ms max, then abort to save CPU/RAM!
+    if (ytmDone && ytmRes.length >= 16 && !innerDone) {
+      // YTM already delivered 16+ official studio tracks: wait max 60ms for InnerTube, then return immediately!
       let t;
       await Promise.race([
         innerPromise,
-        new Promise(resolve => { t = setTimeout(resolve, 250); })
+        new Promise(resolve => { t = setTimeout(resolve, 60); })
+      ]);
+      clearTimeout(t);
+      if (!innerDone) innerAbort.abort();
+    } else if (ytmDone && ytmRes.length >= 10 && !innerDone) {
+      // YTM delivered 10-15 tracks: give InnerTube 120ms max, then abort to stay ultra-snappy!
+      let t;
+      await Promise.race([
+        innerPromise,
+        new Promise(resolve => { t = setTimeout(resolve, 120); })
       ]);
       clearTimeout(t);
       if (!innerDone) innerAbort.abort();
     } else if (innerDone && ytInner.length >= 10 && !ytmDone) {
-      // InnerTube finished first: give YTM 700ms max for studio masters, then abort tail stall!
+      // InnerTube finished first: give YTM 550ms max for studio masters, then abort tail stall!
       let t;
       await Promise.race([
         ytmPromise,
-        new Promise(resolve => { t = setTimeout(resolve, 700); })
+        new Promise(resolve => { t = setTimeout(resolve, 550); })
       ]);
       clearTimeout(t);
       if (!ytmDone) ytmAbort.abort();

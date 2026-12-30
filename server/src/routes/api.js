@@ -6,7 +6,7 @@ const {
   getHomeCatalogPayload,
   slimClientTrack
 } = require('../services/search');
-const { getAudioStreamUrl, pipeStream, prefetchTracks } = require('../services/stream');
+const { getAudioStreamUrl, pipeStream, prefetchTracks, isCloudBotGated } = require('../services/stream');
 const { pipeOfflineDownload } = require('../services/offlineDownloader');
 const { getLyrics } = require('../services/lyrics');
 const { universalImport, resolveTrackToStreamableId } = require('../services/importer');
@@ -16,10 +16,13 @@ const { setRegisteredTunnel, getRegisteredTunnel } = require('../services/tunnel
  * Health check under /api
  */
 router.get('/health', (req, res) => {
+  const streamMode = isCloudBotGated() ? 'client-yt' : 'server-pipe';
+  res.setHeader('X-Stream-Mode', streamMode);
   res.json({
     status: 'ok',
     app: 'SpotiFree Server',
     version: '1.0.0',
+    streamMode,
     activeTunnel: null
   });
 });
@@ -101,6 +104,7 @@ router.get('/search', async (req, res) => {
 router.get('/trending', async (req, res) => {
   try {
     const payload = await getHomeCatalogPayload();
+    res.setHeader('X-Stream-Mode', isCloudBotGated() ? 'client-yt' : 'server-pipe');
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
     res.setHeader('Vary', 'Accept-Encoding');
     if (payload.etag) {

@@ -19,6 +19,7 @@ app.use(cors({
   origin: '*',
   methods: ['GET', 'POST', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Range', 'Authorization'],
+  exposedHeaders: ['X-Stream-Mode'],
   maxAge: 86400
 }));
 
@@ -219,7 +220,7 @@ if (fs.existsSync(distPath)) {
 
 const { initTunnelSupervisor } = require('./services/tunnelSupervisor');
 const { warmHomeCatalog } = require('./services/search');
-const { getYoutubeVisitorId } = require('./services/stream');
+const { getYoutubeVisitorId, probeCloudBotGateOnBoot } = require('./services/stream');
 const { prewarmYoutubeSockets } = require('./services/httpAgent');
 
 app.listen(PORT, '0.0.0.0', () => {
@@ -230,7 +231,9 @@ app.listen(PORT, '0.0.0.0', () => {
   }
   // Pre-warm TLS Keep-Alive sockets + YouTube VisitorId immediately (saves ~200-350ms on first interaction!)
   prewarmYoutubeSockets();
-  getYoutubeVisitorId().catch(() => {});
+  getYoutubeVisitorId()
+    .then(() => probeCloudBotGateOnBoot())
+    .catch(() => {});
   // Refresh home catalog gently 2 minutes after boot so immediate wake-up searches get 100% of Render's CPU
   setTimeout(() => warmHomeCatalog(), 120000);
 });

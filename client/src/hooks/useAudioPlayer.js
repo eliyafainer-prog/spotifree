@@ -130,6 +130,24 @@ export function useAudioPlayer() {
   }, []);
   const ytEmbedFallbackTriedRef = useRef(new Set());
   const prefetchDelayTimerRef = useRef(null);
+  const ensureYTPlayerRef = useRef(null);
+
+  // React instantly when server signals X-Stream-Mode: client-yt on cloud datacenter
+  useEffect(() => {
+    const onCloudStreamMode = () => {
+      markServerBotGated();
+      // Pre-warm the empty hidden YT.Player shell in idle time so first Play click starts in <1s!
+      setTimeout(() => {
+        if (typeof ensureYTPlayerRef.current === 'function' && !ytPlayerRef.current) {
+          ensureYTPlayerRef.current(() => {});
+        }
+      }, 400);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('spotifree:cloud-stream-mode', onCloudStreamMode);
+      return () => window.removeEventListener('spotifree:cloud-stream-mode', onCloudStreamMode);
+    }
+  }, [markServerBotGated]);
 
   const queueRef = useRef(queue);
   const queueIndexRef = useRef(queueIndex);
@@ -209,7 +227,15 @@ export function useAudioPlayer() {
     };
     if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine)) {
       if (serverPipeBotGatedUntilRef.current > Date.now() || isCloudOrigin) {
-        ytTimeoutHandle = setTimeout(injectYtApi, 600);
+        ytTimeoutHandle = setTimeout(() => {
+          injectYtApi();
+          // On cloud origins (Render), also pre-instantiate the empty hidden YT.Player shell so first Play has 0ms iframe boot delay!
+          setTimeout(() => {
+            if (typeof ensureYTPlayerRef.current === 'function' && !ytPlayerRef.current) {
+              ensureYTPlayerRef.current(() => {});
+            }
+          }, 500);
+        }, 500);
       } else if (typeof window.requestIdleCallback === 'function') {
         ytIdleHandle = window.requestIdleCallback(injectYtApi, { timeout: 2000 });
       } else {
@@ -618,6 +644,8 @@ export function useAudioPlayer() {
 
     startPlayer();
   }, []);
+
+  ensureYTPlayerRef.current = ensureYTPlayer;
 
   /**
    * Play track using client-side YouTube Player API (runs from user's own IP, 100% immune to cloud bot gates)

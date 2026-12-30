@@ -240,29 +240,91 @@ async function fetchWithFailover(apiPath, options = {}) {
   }
 }
 
-// In-Memory + SessionStorage Client Caches for 0ms repeat searches and instant Home startup
-const SEARCH_CACHE_SESSION_KEY = 'spotifree_search_cache_v2';
+// In-Memory + LocalStorage Client Caches for 0ms repeat/prefetched searches across reloads
+const SEARCH_CACHE_STORAGE_KEY = 'spotifree_search_cache_v3';
+const SEARCH_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const HOME_CATALOG_STORAGE_KEY = 'spotifree_home_catalog_v2';
 const clientSearchCache = new Map();
+const inFlightClientSearches = new Map();
 const clientResolveCache = new Map();
 
 try {
-  if (typeof sessionStorage !== 'undefined') {
-    const saved = JSON.parse(sessionStorage.getItem(SEARCH_CACHE_SESSION_KEY) || '{}');
+  if (typeof localStorage !== 'undefined') {
+    const saved = JSON.parse(localStorage.getItem(SEARCH_CACHE_STORAGE_KEY) || '{}');
+    const now = Date.now();
     if (saved && typeof saved === 'object') {
       for (const [k, v] of Object.entries(saved)) {
-        if (Array.isArray(v) && v.length > 0) clientSearchCache.set(k, v);
+        if (v && Array.isArray(v.tracks) && v.tracks.length > 0 && (!v.ts || now - v.ts < SEARCH_CACHE_TTL_MS)) {
+          clientSearchCache.set(k, v.tracks);
+        }
       }
     }
   }
 } catch (e) {}
 
+let persistSearchTimer = null;
 function persistSearchCache() {
+  if (persistSearchTimer) return;
+  persistSearchTimer = setTimeout(() => {
+    persistSearchTimer = null;
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const now = Date.now();
+      const entries = [...clientSearchCache.entries()]
+        .slice(-55)
+        .map(([k, tracks]) => [k, { tracks, ts: now }]);
+      localStorage.setItem(SEARCH_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch (e) {}
+  }, 400);
+}
+
+/**
+ * Notify audio engine immediately if cloud server reports client-yt mode (skips first-click 503!)
+ */
+function inspectStreamModeHeader(res) {
   try {
-    if (typeof sessionStorage === 'undefined') return;
-    const entries = [...clientSearchCache.entries()].slice(-35);
-    sessionStorage.setItem(SEARCH_CACHE_SESSION_KEY, JSON.stringify(Object.fromEntries(entries)));
+    const mode = res?.headers?.get?.('X-Stream-Mode');
+    if (mode === 'client-yt') {
+      const until = Date.now() + 20 * 60 * 1000;
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('spotifree_cloud_bot_gate_until', String(until));
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('spotifree:cloud-stream-mode'));
+      }
+    }
   } catch (e) {}
+}
+
+/**
+ * Synchronous 0ms search cache check (shared across exact key or any cached larger limit)
+ */
+export function getCachedSearchSync(query, limit = 35) {
+  if (!query || !query.trim()) return null;
+  const qNorm = query.trim().toLowerCase();
+  const exactKey = `${qNorm}:::${limit}`;
+  if (clientSearchCache.has(exactKey)) {
+    return clientSearchCache.get(exactKey);
+  }
+  const anyPrefix = `${qNorm}:::`;
+  for (const [k, tracks] of clientSearchCache.entries()) {
+    if (k.startsWith(anyPrefix) && tracks.length >= Math.min(limit, 10)) {
+      return tracks.slice(0, limit);
+    }
+  }
+  return null;
+}
+
+/**
+ * Speculative background search prefetch: warms client RAM before user clicks/presses Enter -> 0ms render!
+ */
+export function prefetchSearch(query, limit = 35) {
+  const trimmed = String(query || '').trim();
+  if (trimmed.length < 2) return;
+  if (getCachedSearchSync(trimmed, limit)) return;
+  const key = `${trimmed.toLowerCase()}:::${limit}`;
+  if (inFlightClientSearches.has(key)) return;
+  searchTracks(trimmed, limit).catch(() => {});
 }
 
 /**
@@ -323,34 +385,47 @@ export async function getSearchSuggestions(query, signal = undefined) {
 }
 
 /**
- * Search tracks with client-side caching & instant failover
+ * Search tracks with client-side caching, in-flight dedup & instant failover
  */
 export async function searchTracks(query, limit = 60, signal = undefined) {
   if (!query || !query.trim()) return [];
-  const key = `${query.trim().toLowerCase()}:::${limit}`;
+  const trimmed = query.trim();
+  const cached = getCachedSearchSync(trimmed, limit);
+  if (cached) return cached;
 
-  if (clientSearchCache.has(key)) {
-    return clientSearchCache.get(key);
+  const key = `${trimmed.toLowerCase()}:::${limit}`;
+  if (!signal && inFlightClientSearches.has(key)) {
+    return await inFlightClientSearches.get(key);
   }
 
-  const res = await fetchWithFailover(
-    `/api/search?q=${encodeURIComponent(query.trim())}&limit=${limit}`,
-    signal ? { signal } : {}
-  );
-  if (!res.ok) throw new Error('חיפוש שירים נכשל');
-  const data = await res.json();
-  const tracks = data.tracks || [];
+  const job = (async () => {
+    const res = await fetchWithFailover(
+      `/api/search?q=${encodeURIComponent(trimmed)}&limit=${limit}`,
+      signal ? { signal } : {}
+    );
+    if (!res.ok) throw new Error('חיפוש שירים נכשל');
+    const data = await res.json();
+    const tracks = data.tracks || [];
 
-  if (clientSearchCache.size > 200) {
-    const oldest = clientSearchCache.keys().next().value;
-    clientSearchCache.delete(oldest);
-  }
-  if (tracks.length > 0) {
-    clientSearchCache.set(key, tracks);
-    persistSearchCache();
-  }
+    if (clientSearchCache.size > 200) {
+      const oldest = clientSearchCache.keys().next().value;
+      clientSearchCache.delete(oldest);
+    }
+    if (tracks.length > 0) {
+      clientSearchCache.set(key, tracks);
+      persistSearchCache();
+    }
+    return tracks;
+  })();
 
-  return tracks;
+  if (!signal) {
+    inFlightClientSearches.set(key, job);
+  }
+  try {
+    return await job;
+  } finally {
+    if (!signal) inFlightClientSearches.delete(key);
+  }
 }
 
 /**
@@ -359,6 +434,7 @@ export async function searchTracks(query, limit = 60, signal = undefined) {
 export async function getHomeCatalog() {
   const res = await fetchWithFailover('/api/trending');
   if (!res.ok) throw new Error('Failed to fetch catalog');
+  inspectStreamModeHeader(res);
   const data = await res.json();
   const result = {
     tracks: data.tracks || [],
