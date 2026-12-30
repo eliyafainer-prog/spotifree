@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { prefetchNextTracks } from '../services/api';
 
-export function TrackRow({
+export const TrackRow = React.memo(function TrackRow({
   track,
   index,
   compact = false,
@@ -142,6 +142,7 @@ export function TrackRow({
                 src={track.thumbnail}
                 alt=""
                 loading="lazy"
+                decoding="async"
                 onError={() => setImgError(true)}
                 className="w-full h-full object-cover"
               />
@@ -215,11 +216,11 @@ export function TrackRow({
           </div>
         </div>
 
-        {/* Desktop Middle Column: Album Name (hidden in compact mode so titles get full width) */}
-        {!compact && (
-          <div className="hidden lg:flex items-center min-w-0 w-[26%] px-2">
+        {/* Desktop Middle Column: Album Name (only shown when distinct from artist and not compact!) */}
+        {!compact && track.album && track.album !== track.artist && (
+          <div className="hidden lg:flex items-center min-w-0 w-[24%] px-2">
             <span dir="auto" className="text-xs text-[#b3b3b3] group-hover:text-white truncate transition-colors">
-              {track.album || track.artist}
+              {track.album}
             </span>
           </div>
         )}
@@ -441,4 +442,4 @@ export function TrackRow({
       )}
     </>
   );
-}
+});

@@ -195,26 +195,6 @@ export function useAudioPlayer() {
       if (activeEngineRef.current === 'audio') {
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
-
-      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
-      // automatically switch to client-side YouTube player instead of hanging indefinitely!
-      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
-        fallbackTimerRef.current = setTimeout(() => {
-          if (
-            playSessionIdRef.current === currentSession &&
-            !userPausedRef.current &&
-            activeEngineRef.current === 'audio' &&
-            !isOfflinePlaybackRef.current &&
-            audioRef.current &&
-            audioRef.current.readyState < 2 &&
-            typeof playViaYouTubePlayerRef.current === 'function'
-          ) {
-            markServerBotGated();
-            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
-            playViaYouTubePlayerRef.current(track);
-          }
-        }, 3800);
-      }
       }
     };
 
@@ -225,26 +205,6 @@ export function useAudioPlayer() {
         setIsPlaying(true);
         setIsLoading(false);
         if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
-
-      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
-      // automatically switch to client-side YouTube player instead of hanging indefinitely!
-      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
-        fallbackTimerRef.current = setTimeout(() => {
-          if (
-            playSessionIdRef.current === currentSession &&
-            !userPausedRef.current &&
-            activeEngineRef.current === 'audio' &&
-            !isOfflinePlaybackRef.current &&
-            audioRef.current &&
-            audioRef.current.readyState < 2 &&
-            typeof playViaYouTubePlayerRef.current === 'function'
-          ) {
-            markServerBotGated();
-            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
-            playViaYouTubePlayerRef.current(track);
-          }
-        }, 3800);
-      }
       }
     };
 
@@ -760,26 +720,6 @@ export function useAudioPlayer() {
             setIsPlaying(true);
             setIsLoading(false);
             if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
-
-      // Active 3.8s stall protection: if server stream hasn't buffered yet (e.g. slow cloud cold start or throttle),
-      // automatically switch to client-side YouTube player instead of hanging indefinitely!
-      if (!track.audioBlob && typeof navigator !== 'undefined' && navigator.onLine) {
-        fallbackTimerRef.current = setTimeout(() => {
-          if (
-            playSessionIdRef.current === currentSession &&
-            !userPausedRef.current &&
-            activeEngineRef.current === 'audio' &&
-            !isOfflinePlaybackRef.current &&
-            audioRef.current &&
-            audioRef.current.readyState < 2 &&
-            typeof playViaYouTubePlayerRef.current === 'function'
-          ) {
-            markServerBotGated();
-            console.log('Audio proxy stalled >3.8s, failing over seamlessly to client YouTube player...');
-            playViaYouTubePlayerRef.current(track);
-          }
-        }, 3800);
-      }
             // Notify native Android Foreground Service AFTER playback starts, without preempting audio focus
             updateNativePlayback({
               title: track.title || 'SpotiFree',

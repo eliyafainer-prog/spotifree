@@ -100,7 +100,10 @@ const UNWANTED_KEYWORDS = [
   'פודקאסט', 'podcast', 'ראיון', 'interview', 'מאחורי הקלעים', 'הצצה ל', 'פרק ', 'סרטון',
   'חדשות', 'כתבה', 'מספיד', 'הסכת', 'דוקו', 'documentary', 'שיעור', 'מדריך', 'באטל', 'battle',
   'סט להיטים', 'אוסף הלהיטים', 'ברצף', 'שעה של', 'חצי שעה', 'full album',
-  '10 minutes', '1 hour', '10 hours', '10 minute', 'extended version', 'looped'
+  '10 minutes', '1 hour', '10 hours', '10 minute', 'extended version', 'looped',
+  'hits mix', 'top 50', 'wrapped', 'best music', 'top music hits', 'playlist 202',
+  'חיקויים', 'פארודיה', 'parody', 'nonstop', 'megamix', 'compilation',
+  'game awards', 'iheart', 'rehearsal', 'חזרה גנרלית', 'gtavi', 'gta vi', 'trailer'
 ];
 
 const SECONDARY_REMIX_KEYWORDS = [
@@ -125,14 +128,18 @@ const CATEGORY_QUERY_WORDS = new Set([
 /**
  * Score a search result based on query relevance, official channel badges, and penalize unofficial noise
  */
-function scoreSearchResult(item, query) {
+function scoreSearchResult(item, query, originalIndex = 0) {
   if (!item) return -999;
   const qLower = String(query || '').toLowerCase().trim();
   const rawTitle = String(item.originalTitle || item.title || '').toLowerCase();
-  const rawAuthor = String(item.rawAuthor || item.artist || '').toLowerCase();
+  const rawAuthor = String(item.rawAuthor || item.artist || '').toLowerCase().replace(/\s*-\s*topic$/i, '').trim();
+  const primaryAuthor = rawAuthor.split(/[,&]/)[0].trim();
   const combined = `${rawTitle} ${rawAuthor}`;
 
   let score = 100;
+
+  // 0. Preserve YouTube's organic popularity signal for top hits (so artist searches put biggest hits #1)
+  score += Math.max(0, 48 - originalIndex * 3);
 
   // 1. Check user intent for remixes / covers
   const userWantsRemix = SECONDARY_REMIX_KEYWORDS.some(kw => qLower.includes(kw));
@@ -169,14 +176,28 @@ function scoreSearchResult(item, query) {
     }
     const ratio = matched / qWords.length;
     if (ratio === 1.0) {
-      score += 150; // Exact match on all search terms!
+      score += 240; // Exact match on all search terms strongly outranks partial matches!
     } else if (ratio < 0.5) {
       const isBrowseQuery = qWords.every(w => CATEGORY_WORDS.has(w) || CATEGORY_WORDS.has(w.replace(/^ו([א-ת]{3,})/, '$1')));
       if (!isBrowseQuery) {
-        score -= 250;
+        score -= 280;
       }
     } else {
-      score += Math.round(ratio * 90);
+      // Partial match (e.g. "רואי אדם" when user searched "עומר אדם"): penalize missing word on 2-word queries
+      score += qWords.length === 2 ? -90 : Math.round(ratio * 70);
+    }
+
+    // Artist-first search boost: when the user searches an artist's name (e.g. "The Weeknd", "עומר אדם"),
+    // strongly reward tracks where they are the PRIMARY artist and penalize guest features ("(עם ...)" / "(feat. ...)")
+    const isExactPrimaryArtist = primaryAuthor === qLower || rawAuthor === qLower || (qLower.length >= 4 && primaryAuthor.startsWith(qLower));
+    if (isExactPrimaryArtist) {
+      score += 95;
+    } else if (
+      qLower.length >= 4 &&
+      (rawTitle.includes(`עם ${qLower}`) || rawTitle.includes(`feat. ${qLower}`) || rawTitle.includes(`ft. ${qLower}`) || rawTitle.includes(`(${qLower}`)) &&
+      !primaryAuthor.includes(qLower)
+    ) {
+      score -= 80;
     }
 
     // Identify title-only words (words in query that are NOT part of the artist's name AND NOT category words)
@@ -217,9 +238,9 @@ function scoreSearchResult(item, query) {
 
 function rankAndFilterSearchResults(results, query) {
   if (!Array.isArray(results) || results.length === 0) return [];
-  const scored = results.map(item => ({
+  const scored = results.map((item, idx) => ({
     item,
-    score: scoreSearchResult(item, query)
+    score: scoreSearchResult(item, query, idx)
   }));
 
   // Discard disqualified noise (score <= 0) when sufficient quality results exist
@@ -287,7 +308,11 @@ async function searchInnerTube(query, limit = 50, fetchContinuation = false) {
       if ((sec > 0 && sec < 40) || sec > 660) return null;
 
       const thumbs = v.thumbnail?.thumbnails || [];
-      const thumb = thumbs.length > 0 ? thumbs[thumbs.length - 1].url : `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
+      const rawThumb = thumbs.length > 0 ? thumbs[thumbs.length - 1].url : '';
+      // Prefer clean 16:9 mqdefault over 4:3 letterboxed hqdefault
+      const thumb = (rawThumb && !rawThumb.includes('hqdefault.jpg'))
+        ? rawThumb
+        : `https://i.ytimg.com/vi/${v.videoId}/mqdefault.jpg`;
       const meta = formatYouTubeMetadata(rawTitle, rawAuthor);
 
       return {
@@ -298,6 +323,7 @@ async function searchInnerTube(query, limit = 50, fetchContinuation = false) {
         artist: meta.artist,
         rawAuthor: rawAuthor,
         isTopic: isTopic,
+        isOfficialAudio: isTopic,
         isVerified: isVerified,
         duration: durStr,
         durationSeconds: sec,
@@ -441,9 +467,9 @@ async function searchYouTubeMusic(query, limit = 35) {
         const rawThumb = thumbs.length > 0
           ? thumbs[thumbs.length - 1].url.replace(/=w\d+-h\d+.*$/, '=w500-h500-l90-rj')
           : '';
-        // Avoid yt3.googleusercontent.com (prone to HTTP 429 & ORB blocks); use fast, reliable i.ytimg.com edge CDN
-        const thumb = (!rawThumb || rawThumb.includes('yt3.googleusercontent.com'))
-          ? `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg`
+        // Keep crisp 500x500 square lh3.googleusercontent.com album art; replace rate-limited yt3 / letterboxed hqdefault with clean mqdefault
+        const thumb = (!rawThumb || rawThumb.includes('yt3.googleusercontent.com') || rawThumb.includes('hqdefault.jpg'))
+          ? `https://i.ytimg.com/vi/${vidId}/mqdefault.jpg`
           : rawThumb;
 
         const meta = formatYouTubeMetadata(rawTitle, artist);
@@ -456,6 +482,7 @@ async function searchYouTubeMusic(query, limit = 35) {
           artist: meta.artist,
           rawAuthor: artist || meta.artist,
           isTopic: true,
+          isOfficialAudio: true,
           isVerified: true,
           duration: duration,
           durationSeconds: durSec,
@@ -537,19 +564,21 @@ function mergeAndDeduplicateTracks(lists, limit = 60) {
       const normTitle = String(item.title || '')
         .toLowerCase()
         .replace(/\s*[\(\[][^)\]]*[\)\]]/g, '')
+        .replace(/\b(?:official|music|video|audio|explicit|lyric|lyrics|hd|4k|remastered|clean)\b/g, '')
         .replace(/[^\p{L}\p{N}]/gu, '');
-      const normArtist = String(item.artist || '')
+      const primaryArtist = String(item.artist || '')
         .toLowerCase()
+        .split(/[,&]|feat\.?|ft\.?|עם/i)[0]
         .replace(/[^\p{L}\p{N}]/gu, '');
-      const sig = `${normArtist}:::${normTitle}`;
+      const sig = `${primaryArtist}:::${normTitle}`;
 
-      // For catalog entries (sp_dz_ / sp_it_), skip if an identical artist+title video is already present
-      if (String(item.id).startsWith('sp_') && normTitle && seenSignatures.has(sig)) {
+      // Deduplicate identical songs across YTM + YouTube Video results (keeps highest-ranked official studio master!)
+      if (normTitle && normTitle.length >= 2 && seenSignatures.has(sig)) {
         continue;
       }
 
       seenIds.add(item.id);
-      if (normTitle) seenSignatures.add(sig);
+      if (normTitle && normTitle.length >= 2) seenSignatures.add(sig);
       merged.push(item);
 
       if (merged.length >= limit) return merged;
@@ -557,6 +586,47 @@ function mergeAndDeduplicateTracks(lists, limit = 60) {
   }
 
   return merged;
+}
+
+// Fast LRU cache for YouTube real-time autocomplete suggestions (~90ms fresh, 0ms cached)
+const suggestCache = new Map();
+const MAX_SUGGEST_CACHE = 500;
+const SUGGEST_TTL = 1000 * 60 * 60;
+const SUGGEST_JUNK_RE = /\b(karaoke|reaction|slowed|sped up|1 hour|10 hours|roblox|fortnite|minecraft|tutorial|piano cover|guitar lesson|קאבר|ריאקשן|קריוקי)\b/i;
+
+async function getSearchSuggestions(query) {
+  const trimmed = String(query || '').trim();
+  if (trimmed.length < 2) return [];
+  const key = trimmed.toLowerCase();
+
+  const cached = suggestCache.get(key);
+  if (cached && (Date.now() - cached.ts < SUGGEST_TTL)) {
+    return cached.list;
+  }
+
+  try {
+    const res = await axios.get('https://suggestqueries-clients6.youtube.com/complete/search', {
+      params: { client: 'youtube', ds: 'yt', hl: 'he', gl: 'IL', q: trimmed },
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      httpsAgent,
+      timeout: 1400
+    });
+    const raw = String(res.data || '');
+    const m = raw.match(/\[[\s\S]*\]/);
+    const parsed = m ? JSON.parse(m[0]) : [];
+    const list = (Array.isArray(parsed[1]) ? parsed[1] : [])
+      .map(entry => (Array.isArray(entry) ? String(entry[0] || '').trim() : ''))
+      .filter(s => s && s.toLowerCase() !== key && !SUGGEST_JUNK_RE.test(s))
+      .slice(0, 6);
+
+    if (suggestCache.size >= MAX_SUGGEST_CACHE) {
+      suggestCache.delete(suggestCache.keys().next().value);
+    }
+    suggestCache.set(key, { list, ts: Date.now() });
+    return list;
+  } catch (e) {
+    return [];
+  }
 }
 
 /**
@@ -603,16 +673,19 @@ async function searchTracks(query, limit = 50) {
 
     const ytmRes = await ytmPromise;
     let ytInner = [];
-    if (ytmRes.length >= 12) {
+    if (ytmRes.length >= 10) {
       ytInner = await Promise.race([
         innerPromise,
-        new Promise(resolve => setTimeout(() => resolve([]), 350))
+        new Promise(resolve => setTimeout(() => resolve([]), 250))
       ]);
     } else {
       ytInner = await innerPromise;
     }
 
-    let results = mergeAndDeduplicateTracks([ytmRes, ytInner], 50);
+    let results = rankAndFilterSearchResults(
+      mergeAndDeduplicateTracks([ytmRes, ytInner], 50),
+      trimmed
+    );
 
     // 3. Fallback: only if primary fast search returned very few results (< 5)
     if (results.length < 5) {
@@ -930,6 +1003,7 @@ async function getTrendingTracks() {
 
 module.exports = {
   searchTracks,
+  getSearchSuggestions,
   getTrendingTracks,
   getHomeCatalog,
   warmHomeCatalog,

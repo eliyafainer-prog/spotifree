@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Search,
   Home,
@@ -25,12 +25,22 @@ import {
   Users,
   ListPlus,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Mic2,
+  Headphones,
+  Radio,
+  Disc3,
+  Zap,
+  Moon,
+  Sun,
+  Star,
+  Film,
+  TrendingUp
 } from 'lucide-react';
 
 import { useAudioPlayer } from './hooks/useAudioPlayer';
 import { useMediaSession } from './hooks/useMediaSession';
-import { searchTracks, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, isHomeCatalogCacheFresh, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
+import { searchTracks, getSearchSuggestions, getTrendingTracks, getHomeCatalog, getCachedHomeCatalogSync, isHomeCatalogCacheFresh, getLyrics, downloadTrackAudioBlob, prefetchNextTracks, resolveTrack } from './services/api';
 import {
   getLikedSongs,
   toggleLikeSong,
@@ -75,26 +85,26 @@ import { isNativeApp } from './services/nativeAudio';
 import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
 
 const BROWSE_CATEGORIES = [
-  { title: 'להיטים ישראליים', query: 'להיטים ישראליים עומר אדם נועה קירל פאר טסי', color: 'bg-[#e13300]' },
-  { title: 'פופ עולמי', query: 'Top Pop Hits The Weeknd Dua Lipa Bruno Mars', color: 'bg-[#7358ff]' },
-  { title: 'ים-תיכוני ומזרחית', query: 'מזרחית ים תיכוני אייל גולן עדן בן זקן משה פרץ', color: 'bg-[#1e3264]' },
-  { title: 'היפ-הופ וראפ ישראלי', query: 'היפ הופ ישראלי טונה רביד פלוטניק יסמין מועלם', color: 'bg-[#bc5900]' },
-  { title: 'קלאסיקות פסטיגל', query: 'פסטיגל שירים רשמיים מרגי נועה קירל אליאנה תדהר', color: 'bg-[#d84000]' },
-  { title: 'מסיבה ודאנס', query: 'Party Dance Hits Electronic Club Mix', color: 'bg-[#e8115b]' },
-  { title: 'אימונים וכושר', query: 'Workout Gym Motivation High Energy Hits', color: 'bg-[#148a08]' },
-  { title: 'רוק ישראלי', query: 'רוק ישראלי משינה היהודים מוניקה סקס אביב גפן', color: 'bg-[#b02897]' },
-  { title: 'שירים שקטים ורגועים', query: 'שירים שקטים בעברית עידן רייכל חנן בן ארי אקוסטי', color: 'bg-[#0d73ec]' },
-  { title: 'נוסטלגיה ישראלית', query: 'קלאסיקות ישראליות אריק איינשטיין שלמה ארצי כוורת', color: 'bg-[#8d67ab]' },
-  { title: 'להיטי שנות ה-2000', query: 'Throwback 2000s Hits Pop R&B Classics', color: 'bg-[#503750]' },
-  { title: 'להיטי ויראלי וטיקטוק', query: 'TikTok Viral Hits Trending Songs', color: 'bg-[#dc148c]' },
-  { title: 'היפ-הופ וראפ עולמי', query: 'Hip Hop Rap Drake Travis Scott Kendrick Lamar', color: 'bg-[#ba5d07]' },
-  { title: 'רוק קלאסי ואגדות', query: 'Classic Rock Queen Led Zeppelin Nirvana Oasis', color: 'bg-[#e91429]' },
-  { title: 'לטיני ורגאטון', query: 'Reggaeton Latin Hits Bad Bunny Karol G', color: 'bg-[#e1118c]' },
-  { title: 'אלקטרוני וטכנו', query: 'Electronic House Melodic Techno Calvin Harris Fred again', color: 'bg-[#006450]' },
-  { title: 'R&B וסול', query: 'R&B Soul SZA Frank Ocean Chris Brown Rihanna', color: 'bg-[#27856a]' },
-  { title: 'מזרחית של פעם', query: 'מזרחית נוסטלגיה זוהר ארגוב חיים משה שרית חדד', color: 'bg-[#477d95]' },
-  { title: 'נסיעה ליליות', query: 'Night Drive Synthwave Chill Pop Hits', color: 'bg-[#1e3264]' },
-  { title: 'קיץ וחוף הים', query: 'Summer Beach Vibes Hits פופ קיץ ישראלי', color: 'bg-[#f59b23]' }
+  { title: 'להיטים ישראליים', query: 'להיטים ישראליים עומר אדם נועה קירל פאר טסי', color: 'bg-gradient-to-br from-[#e13300] to-[#9a1f00]', icon: Flame },
+  { title: 'פופ עולמי', query: 'Top Pop Hits The Weeknd Dua Lipa Bruno Mars', color: 'bg-gradient-to-br from-[#7358ff] to-[#4328c9]', icon: Star },
+  { title: 'ים-תיכוני ומזרחית', query: 'מזרחית ים תיכוני אייל גולן עדן בן זקן משה פרץ', color: 'bg-gradient-to-br from-[#1e40af] to-[#0f2259]', icon: Disc3 },
+  { title: 'היפ-הופ וראפ ישראלי', query: 'היפ הופ ישראלי טונה רביד פלוטניק יסמין מועלם', color: 'bg-gradient-to-br from-[#b45309] to-[#6b2d03]', icon: Mic2 },
+  { title: 'מסיבה ודאנס', query: 'Party Dance Hits Electronic Club', color: 'bg-gradient-to-br from-[#db2777] to-[#831843]', icon: Zap },
+  { title: 'קלאסיקות פסטיגל', query: 'פסטיגל שירים רשמיים מרגי נועה קירל אליאנה תדהר', color: 'bg-gradient-to-br from-[#0284c7] to-[#075985]', icon: Sparkles },
+  { title: 'אימונים וכושר', query: 'Workout Gym Motivation High Energy', color: 'bg-gradient-to-br from-[#15803d] to-[#0b4a22]', icon: TrendingUp },
+  { title: 'רוק ישראלי', query: 'רוק ישראלי משינה היהודים מוניקה סקס אביב גפן', color: 'bg-gradient-to-br from-[#9333ea] to-[#581c87]', icon: Radio },
+  { title: 'שירים שקטים ורגועים', query: 'שירים שקטים בעברית עידן רייכל חנן בן ארי אקוסטי', color: 'bg-gradient-to-br from-[#0f766e] to-[#083e3b]', icon: Headphones },
+  { title: 'נוסטלגיה ישראלית', query: 'קלאסיקות ישראליות אריק איינשטיין שלמה ארצי כוורת', color: 'bg-gradient-to-br from-[#6d28d9] to-[#3b1578]', icon: Disc3 },
+  { title: 'להיטי שנות ה-2000', query: 'Throwback 2000s Pop R&B Classics', color: 'bg-gradient-to-br from-[#6b21a8] to-[#3b0764]', icon: Clock },
+  { title: 'ויראלי וטיקטוק', query: 'Viral Trending Songs 2026', color: 'bg-gradient-to-br from-[#e11d48] to-[#881337]', icon: Flame },
+  { title: 'היפ-הופ וראפ עולמי', query: 'Hip Hop Rap Drake Travis Scott Kendrick Lamar', color: 'bg-gradient-to-br from-[#c2410c] to-[#7c2d12]', icon: Mic2 },
+  { title: 'רוק קלאסי ואגדות', query: 'Classic Rock Queen Nirvana Oasis', color: 'bg-gradient-to-br from-[#b91c1c] to-[#631010]', icon: Zap },
+  { title: 'לטיני ורגאטון', query: 'Reggaeton Latin Bad Bunny Karol G', color: 'bg-gradient-to-br from-[#be185d] to-[#701a45]', icon: Sun },
+  { title: 'אלקטרוני וטכנו', query: 'Electronic House Techno Calvin Harris Fred again', color: 'bg-gradient-to-br from-[#047857] to-[#064e3b]', icon: Radio },
+  { title: 'R&B וסול', query: 'R&B Soul SZA Frank Ocean Rihanna', color: 'bg-gradient-to-br from-[#2563eb] to-[#1e3a8a]', icon: Headphones },
+  { title: 'מזרחית של פעם', query: 'מזרחית נוסטלגיה זוהר ארגוב חיים משה שרית חדד', color: 'bg-gradient-to-br from-[#475569] to-[#1e293b]', icon: Star },
+  { title: 'נסיעות לילה', query: 'Night Drive Synthwave Chill Pop', color: 'bg-gradient-to-br from-[#312e81] to-[#111827]', icon: Moon },
+  { title: 'קיץ וחוף הים', query: 'Summer Beach Vibes פופ קיץ ישראלי', color: 'bg-gradient-to-br from-[#d97706] to-[#92400e]', icon: Sun }
 ];
 
 export default function App() {
@@ -181,11 +191,42 @@ export default function App() {
   const [playlists, setPlaylists] = useState(() => getPlaylists());
   const [recentTracks, setRecentTracks] = useState(() => getRecentTracks());
 
-  // Search state
+  // Search state + instant autocomplete + keyboard navigation
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState([]);
+  const [searchSuggestions, setSearchSuggestions] = useState([]);
+  const [isSuggestOpen, setIsSuggestOpen] = useState(false);
+  const [highlightedSuggestIdx, setHighlightedSuggestIdx] = useState(-1);
   const [isSearching, setIsSearching] = useState(false);
-  const [activeSearchFilter, setActiveSearchFilter] = useState('all'); // 'all' | 'songs'
+  const [activeSearchFilter, setActiveSearchFilter] = useState('all'); // 'all' | 'studio' | 'videos'
+  const searchBoxRef = useRef(null);
+  const lastCompletedQueryRef = useRef('');
+
+  // O(1) Liked Songs lookup Set (eliminates O(N*M) scans across 100+ rows 4x/sec!)
+  const likedTrackKeys = useMemo(() => {
+    const set = new Set();
+    for (const s of likedSongs) {
+      if (!s) continue;
+      if (s.id) set.add(String(s.id));
+      if (s.streamableId) set.add(String(s.streamableId));
+      if (s.originalId) set.add(String(s.originalId));
+      if (s.title && s.artist) {
+        set.add(`${s.title.trim().toLowerCase()}:::${s.artist.trim().toLowerCase()}`);
+      }
+    }
+    return set;
+  }, [likedSongs]);
+
+  const isTrackLiked = useCallback((track) => {
+    if (!track) return false;
+    if (track.id && likedTrackKeys.has(String(track.id))) return true;
+    if (track.streamableId && likedTrackKeys.has(String(track.streamableId))) return true;
+    if (track.originalId && likedTrackKeys.has(String(track.originalId))) return true;
+    if (track.title && track.artist) {
+      return likedTrackKeys.has(`${track.title.trim().toLowerCase()}:::${track.artist.trim().toLowerCase()}`);
+    }
+    return false;
+  }, [likedTrackKeys]);
 
   // Recent searches state (persisted in localStorage)
   const [recentSearches, setRecentSearches] = useState(() => {
@@ -618,26 +659,112 @@ export default function App() {
   // Sequence guard + AbortController so stale search responses never overwrite newer queries
   const searchSeqRef = useRef(0);
   const searchAbortRef = useRef(null);
+  const suggestAbortRef = useRef(null);
+  const activeSearchQueryRef = useRef('');
+  const suppressSuggestQueryRef = useRef('');
 
-  // Live debounced search as the user types (150ms for ultra-snappy Spotify-grade responsiveness)
+  // Instant 0ms local fuzzy matches across already-loaded Library + Home tracks
+  const instantLocalMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (q.length < 2) return [];
+    const seen = new Set();
+    const matches = [];
+    const pools = [
+      likedSongs,
+      ...playlists.map(p => p.tracks || []),
+      trendingTracks,
+      ...catalogSections.map(s => s.tracks || [])
+    ];
+    for (const pool of pools) {
+      if (!Array.isArray(pool)) continue;
+      for (const t of pool) {
+        if (!t || !t.title) continue;
+        const key = String(t.streamableId || t.id || `${t.title}_${t.artist}`);
+        if (seen.has(key)) continue;
+        const hay = `${t.title} ${t.artist || ''}`.toLowerCase();
+        if (hay.includes(q)) {
+          seen.add(key);
+          matches.push(t);
+          if (matches.length >= 4) return matches;
+        }
+      }
+    }
+    return matches;
+  }, [searchQuery, likedSongs, playlists, trendingTracks, catalogSections]);
+
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    const onDocClick = (e) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
+        setIsSuggestOpen(false);
+        setHighlightedSuggestIdx(-1);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  // Ultra-fast ~90ms YouTube live autocomplete suggestions while typing
   useEffect(() => {
     const trimmed = searchQuery.trim();
+    const lower = trimmed.toLowerCase();
+    if (trimmed.length < 2) {
+      setSearchSuggestions([]);
+      setHighlightedSuggestIdx(-1);
+      return;
+    }
+
+    // Skip fetching suggestions when query was just submitted/picked from dropdown or pill
+    if (suppressSuggestQueryRef.current === lower) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (suggestAbortRef.current) suggestAbortRef.current.abort();
+      const controller = new AbortController();
+      suggestAbortRef.current = controller;
+
+      getSearchSuggestions(trimmed, controller.signal)
+        .then(list => {
+          if (!controller.signal.aborted) {
+            setSearchSuggestions(list);
+            setHighlightedSuggestIdx(-1);
+          }
+        })
+        .catch(() => {});
+    }, 90);
+
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Live debounced search as the user types (220ms) with consistent limit=35
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const lower = trimmed.toLowerCase();
     if (!trimmed) {
       searchSeqRef.current++;
+      lastCompletedQueryRef.current = '';
+      activeSearchQueryRef.current = '';
       if (searchAbortRef.current) searchAbortRef.current.abort();
       setSearchResults([]);
       setIsSearching(false);
       return;
     }
 
-    // Require at least 2 characters for live search to prevent noisy single-character queries
     if (trimmed.length < 2) {
       setIsSearching(false);
       return;
     }
 
+    // Skip duplicate debounced fetch if immediate search already started or finished this exact query
+    if (activeSearchQueryRef.current === lower || lastCompletedQueryRef.current === lower) {
+      return;
+    }
+
     const timer = setTimeout(() => {
+      if (activeSearchQueryRef.current === lower || lastCompletedQueryRef.current === lower) return;
       const seq = ++searchSeqRef.current;
+      activeSearchQueryRef.current = lower;
       if (searchAbortRef.current) searchAbortRef.current.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
@@ -646,43 +773,72 @@ export default function App() {
       searchTracks(trimmed, 35, controller.signal)
         .then(results => {
           if (searchSeqRef.current !== seq) return;
+          lastCompletedQueryRef.current = lower;
           setSearchResults(results);
         })
         .catch(err => {
           if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
+          if (activeSearchQueryRef.current === lower) activeSearchQueryRef.current = '';
           console.error('Live search error:', err);
         })
         .finally(() => {
           if (searchSeqRef.current === seq) setIsSearching(false);
         });
-    }, 240);
+    }, 220);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  const handleSearchSubmit = async (e) => {
-    e?.preventDefault();
-    const trimmed = searchQuery.trim();
+  const executeImmediateSearch = useCallback(async (queryText) => {
+    const trimmed = String(queryText || '').trim();
     if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
     if (currentView !== 'search') setCurrentView('search');
-
+    suppressSuggestQueryRef.current = lower;
+    if (suggestAbortRef.current) suggestAbortRef.current.abort();
+    setIsSuggestOpen(false);
+    setHighlightedSuggestIdx(-1);
+    setActiveSearchFilter('all');
     addRecentSearch(trimmed);
+
+    // Avoid redundant duplicate network request if exact query is already loaded or in-flight
+    if (
+      (lastCompletedQueryRef.current === lower && searchResults.length > 0) ||
+      activeSearchQueryRef.current === lower
+    ) {
+      return;
+    }
+
     const seq = ++searchSeqRef.current;
+    activeSearchQueryRef.current = lower;
     if (searchAbortRef.current) searchAbortRef.current.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
     setIsSearching(true);
     try {
-      const results = await searchTracks(trimmed, 60, controller.signal);
+      const results = await searchTracks(trimmed, 35, controller.signal);
       if (searchSeqRef.current !== seq) return;
+      lastCompletedQueryRef.current = lower;
       setSearchResults(results);
     } catch (err) {
       if (err?.name === 'AbortError' || searchSeqRef.current !== seq) return;
+      if (activeSearchQueryRef.current === lower) activeSearchQueryRef.current = '';
       console.error('Search error:', err);
     } finally {
       if (searchSeqRef.current === seq) setIsSearching(false);
     }
+  }, [currentView, addRecentSearch, searchResults.length]);
+
+  const handleSearchSubmit = async (e) => {
+    e?.preventDefault();
+    if (isSuggestOpen && highlightedSuggestIdx >= 0 && searchSuggestions[highlightedSuggestIdx]) {
+      const picked = searchSuggestions[highlightedSuggestIdx];
+      setSearchQuery(picked);
+      await executeImmediateSearch(picked);
+      return;
+    }
+    await executeImmediateSearch(searchQuery);
   };
 
   const handleToggleLike = (track) => {
@@ -790,34 +946,39 @@ export default function App() {
     return () => clearInterval(interval);
   }, [player.isPlaying]);
 
+  // Keep latest player actions in a ref so the global keydown listener binds ONCE (not 4x/sec!)
+  const playerRef = useRef(player);
+  playerRef.current = player;
+
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      const p = playerRef.current;
 
       if (e.code === 'Space') {
         e.preventDefault();
-        player.togglePlay();
+        p.togglePlay();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        player.seek(Math.min(player.currentTime + 5, player.duration));
+        p.seek(Math.min(p.currentTime + 5, p.duration));
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        player.seek(Math.max(player.currentTime - 5, 0));
+        p.seek(Math.max(p.currentTime - 5, 0));
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
-        player.setVolume(player.volume + 0.05);
+        p.setVolume(p.volume + 0.05);
       } else if (e.code === 'ArrowDown') {
         e.preventDefault();
-        player.setVolume(player.volume - 0.05);
+        p.setVolume(p.volume - 0.05);
       } else if (e.key === 'm' || e.key === 'M' || e.key === 'צ') {
         e.preventDefault();
-        player.toggleMute();
+        p.toggleMute();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [player]);
+  }, []);
 
   const activePlaylist = selectedPlaylistId
     ? playlists.find(p => p.id === selectedPlaylistId)
@@ -921,46 +1082,133 @@ export default function App() {
             <Home className={`w-6 h-6 ${currentView === 'home' ? 'fill-white' : ''}`} />
           </button>
 
-          <form
-            onSubmit={handleSearchSubmit}
-            className="flex-1 h-12 rounded-full bg-[#1f1f1f] hover:bg-[#2a2a2a] focus-within:bg-[#242424] focus-within:ring-2 focus-within:ring-white/90 transition-all flex items-center px-3.5 gap-3"
-          >
-            <Search className="w-5 h-5 text-[#b3b3b3] flex-shrink-0" />
-            <input
-              type="text"
-              placeholder="מה אתם רוצים לנגן? (חיפוש ביוטיוב)"
-              value={searchQuery}
-              onFocus={() => {
-                if (currentView !== 'search') setCurrentView('search');
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setSearchQuery('');
-              }}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                if (currentView !== 'search') setCurrentView('search');
-              }}
-              className="flex-1 bg-transparent text-white text-sm font-medium focus:outline-none placeholder:text-[#b3b3b3] text-right"
-            />
-            {searchQuery ? (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-[#b3b3b3] hover:text-white transition-colors flex-shrink-0"
-                title="נקה חיפוש"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            ) : (
-              <div className="flex items-center gap-2.5 pr-2 border-r border-white/15 text-[#b3b3b3]">
-                <FolderSearch
-                  onClick={() => setCurrentView('search')}
-                  className="w-5 h-5 hover:text-white cursor-pointer"
-                  title="עיון בקטגוריות"
-                />
+          <div ref={searchBoxRef} className="relative flex-1">
+            <form
+              onSubmit={handleSearchSubmit}
+              className="w-full h-12 rounded-full bg-[#1f1f1f] hover:bg-[#2a2a2a] focus-within:bg-[#242424] focus-within:ring-2 focus-within:ring-white/90 transition-all flex items-center px-3.5 gap-3"
+            >
+              <Search className="w-5 h-5 text-[#b3b3b3] flex-shrink-0" />
+              <input
+                type="text"
+                placeholder="מה אתם רוצים לנגן? (חיפוש ביוטיוב)"
+                value={searchQuery}
+                onFocus={() => {
+                  if (currentView !== 'search') setCurrentView('search');
+                  if (searchQuery.trim().length >= 2) setIsSuggestOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    if (isSuggestOpen) {
+                      setIsSuggestOpen(false);
+                      setHighlightedSuggestIdx(-1);
+                    } else {
+                      setSearchQuery('');
+                    }
+                  } else if (e.key === 'ArrowDown' && searchSuggestions.length > 0) {
+                    e.preventDefault();
+                    setIsSuggestOpen(true);
+                    setHighlightedSuggestIdx(prev => (prev + 1) % searchSuggestions.length);
+                  } else if (e.key === 'ArrowUp' && searchSuggestions.length > 0) {
+                    e.preventDefault();
+                    setHighlightedSuggestIdx(prev => (prev <= 0 ? searchSuggestions.length - 1 : prev - 1));
+                  }
+                }}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  suppressSuggestQueryRef.current = '';
+                  activeSearchQueryRef.current = '';
+                  setSearchQuery(val);
+                  setIsSuggestOpen(val.trim().length >= 2);
+                  if (currentView !== 'search') setCurrentView('search');
+                }}
+                className="flex-1 bg-transparent text-white text-sm font-medium focus:outline-none placeholder:text-[#b3b3b3] text-right"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setSearchSuggestions([]);
+                    setIsSuggestOpen(false);
+                  }}
+                  className="w-7 h-7 rounded-full hover:bg-white/10 flex items-center justify-center text-[#b3b3b3] hover:text-white transition-colors flex-shrink-0"
+                  title="נקה חיפוש"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              ) : (
+                <div className="flex items-center gap-2.5 pr-2 border-r border-white/15 text-[#b3b3b3]">
+                  <FolderSearch
+                    onClick={() => setCurrentView('search')}
+                    className="w-5 h-5 hover:text-white cursor-pointer"
+                    title="עיון בקטגוריות"
+                  />
+                </div>
+              )}
+            </form>
+
+            {/* Instant ~90ms Live Autocomplete + 0ms Local Quick-Play Dropdown */}
+            {isSuggestOpen && searchQuery.trim().length >= 2 && (searchSuggestions.length > 0 || instantLocalMatches.length > 0) && (
+              <div className="absolute top-[54px] inset-x-0 z-50 bg-[#202020] border border-white/10 rounded-2xl shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden py-1.5">
+                {searchSuggestions.length > 0 && (
+                  <div className="flex flex-col">
+                    {searchSuggestions.map((sug, idx) => (
+                      <button
+                        key={sug}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setSearchQuery(sug);
+                          executeImmediateSearch(sug);
+                        }}
+                        className={`flex items-center gap-3 px-4 py-2 text-right text-sm transition-colors ${
+                          idx === highlightedSuggestIdx
+                            ? 'bg-white/15 text-white font-bold'
+                            : 'text-[#e5e5e5] hover:bg-white/10'
+                        }`}
+                      >
+                        <Search className="w-4 h-4 text-[#888] flex-shrink-0" />
+                        <span dir="auto" className="truncate flex-1">{sug}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {instantLocalMatches.length > 0 && (
+                  <div className={searchSuggestions.length > 0 ? 'mt-1 pt-1.5 border-t border-white/10' : ''}>
+                    <div className="px-4 py-1 text-[11px] font-bold text-[#888] text-right">
+                      ניגון מיידי מהמאגר (0ms)
+                    </div>
+                    {instantLocalMatches.slice(0, 3).map((t, i) => (
+                      <button
+                        key={`${t.id}_${i}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setIsSuggestOpen(false);
+                          handlePlayTrack(t, instantLocalMatches, i);
+                        }}
+                        className="w-full flex items-center gap-3 px-4 py-1.5 hover:bg-white/10 transition-colors text-right"
+                      >
+                        <div className="w-8 h-8 rounded bg-[#282828] overflow-hidden flex-shrink-0">
+                          {t.thumbnail ? (
+                            <img src={t.thumbnail} alt="" decoding="async" className="w-full h-full object-cover" />
+                          ) : (
+                            <Music2 className="w-4 h-4 m-2 text-[#888]" />
+                          )}
+                        </div>
+                        <div className="flex flex-col min-w-0 flex-1">
+                          <span dir="auto" className="text-xs font-bold text-white truncate">{t.title}</span>
+                          <span dir="auto" className="text-[11px] text-[#b3b3b3] truncate">{t.artist}</span>
+                        </div>
+                        <Play className="w-3.5 h-3.5 text-spotify-green fill-spotify-green flex-shrink-0" />
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-          </form>
+          </div>
         </div>
 
         {/* Left side (RTL): White Pill Button + Icons + Green Profile Circle "E" (Exact Match to Image 1) */}
@@ -1087,7 +1335,11 @@ export default function App() {
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setSearchQuery('');
                       }}
-                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onChange={(e) => {
+                        suppressSuggestQueryRef.current = '';
+                        activeSearchQueryRef.current = '';
+                        setSearchQuery(e.target.value);
+                      }}
                       className="w-full h-11 bg-white text-[#121212] font-semibold text-[15px] pr-11 pl-10 rounded-[8px] focus:outline-none placeholder:text-zinc-500 text-right shadow-sm focus:ring-2 focus:ring-spotify-green"
                     />
                     {searchQuery && (
@@ -1428,10 +1680,10 @@ export default function App() {
                               </button>
                             </div>
                             <div className="flex flex-col min-w-0 text-right mt-0.5">
-                              <span className={`font-bold text-[13px] truncate ${active ? 'text-spotify-green' : 'text-white'}`}>
+                              <span dir="auto" className={`font-bold text-[13px] truncate ${active ? 'text-spotify-green' : 'text-white'}`}>
                                 {track.title}
                               </span>
-                              <span className="text-xs text-[#b3b3b3] truncate">{track.artist}</span>
+                              <span dir="auto" className="text-xs text-[#b3b3b3] truncate">{track.artist}</span>
                             </div>
                           </div>
                         );
@@ -1532,10 +1784,10 @@ export default function App() {
                                 </button>
                               </div>
                               <div className="flex flex-col min-w-0 text-right mt-0.5">
-                                <span className={`font-bold text-[13px] truncate ${active ? 'text-spotify-green' : 'text-white'}`}>
+                                <span dir="auto" className={`font-bold text-[13px] truncate ${active ? 'text-spotify-green' : 'text-white'}`}>
                                   {track.title}
                                 </span>
-                                <span className="text-xs text-[#b3b3b3] truncate">{track.artist}</span>
+                                <span dir="auto" className="text-xs text-[#b3b3b3] truncate">{track.artist}</span>
                               </div>
                             </div>
                           );
@@ -1548,8 +1800,41 @@ export default function App() {
             )}
 
             {/* ==================== VIEW: SEARCH ==================== */}
-            {currentView === 'search' && (
-              <div className="flex flex-col gap-6 animate-fadeIn pb-12">
+            {currentView === 'search' && (() => {
+              const studioTracks = searchResults.filter(t => t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com'));
+              const videoTracks = searchResults.filter(t => !(t.isOfficialAudio || t.isTopic || t.url?.includes('music.youtube.com')));
+              const filteredResults = activeSearchFilter === 'studio'
+                ? studioTracks
+                : activeSearchFilter === 'videos'
+                ? videoTracks
+                : searchResults;
+              const recentLowerSet = new Set(recentSearches.map(r => r.toLowerCase()));
+              const trendingSuggestions = [
+                'פאר טסי', 'עומר אדם', 'אושר כהן', 'טונה', 'עדן חסון',
+                'רביד פלוטניק', 'יסמין מועלם', 'אייל גולן', 'The Weeknd', 'פסטיגל'
+              ].filter(s => !recentLowerSet.has(s.toLowerCase()));
+
+              return (
+              <div className="flex flex-col gap-6 animate-fadeIn pb-28 md:pb-12">
+                {/* Mobile Instant Suggestions Pill Strip while typing */}
+                {searchQuery.trim().length >= 2 && searchSuggestions.length > 0 && (
+                  <div className="md:hidden flex items-center gap-2 overflow-x-auto no-scrollbar -mx-1 px-1">
+                    {searchSuggestions.slice(0, 5).map((sug) => (
+                      <button
+                        key={sug}
+                        onClick={() => {
+                          setSearchQuery(sug);
+                          executeImmediateSearch(sug);
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#222] border border-white/10 text-xs font-medium text-white whitespace-nowrap active:scale-95"
+                      >
+                        <Search className="w-3 h-3 text-spotify-green" />
+                        <span dir="auto">{sug}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Search Quick Suggestions & Recent Searches when no query typed */}
                 {!searchQuery.trim() && (
                   <div className="flex flex-col gap-6">
@@ -1558,7 +1843,7 @@ export default function App() {
                       <div className="flex flex-col gap-3">
                         <div className="flex items-center justify-between">
                           <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                            <Clock className="w-5 h-5 text-spotify-green" />
+                            <Clock className="w-4 h-4 text-[#b3b3b3]" />
                             <span>חיפושים אחרונים</span>
                           </h2>
                           <button
@@ -1568,21 +1853,20 @@ export default function App() {
                             נקה הכל
                           </button>
                         </div>
-                        <div className="flex flex-wrap gap-2.5">
+                        <div className="flex flex-wrap gap-2">
                           {recentSearches.map((term, i) => (
                             <div
-                              key={i}
+                              key={`${term}_${i}`}
                               onClick={() => {
                                 setSearchQuery(term);
-                                addRecentSearch(term);
+                                executeImmediateSearch(term);
                               }}
-                              className="group flex items-center gap-2 bg-[#222222] hover:bg-[#2e2e2e] text-white text-xs font-medium px-4 py-2 rounded-full cursor-pointer transition-all border border-white/5 hover:border-white/20 active:scale-95"
+                              className="group flex items-center gap-2 bg-[#1f1f1f] hover:bg-[#2c2c2c] text-white text-xs font-medium px-3.5 py-2 rounded-full cursor-pointer transition-colors border border-white/[0.06] active:scale-95"
                             >
-                              <Clock className="w-3.5 h-3.5 text-[#b3b3b3] group-hover:text-spotify-green transition-colors" />
-                              <span className="font-semibold">{term}</span>
+                              <span dir="auto" className="font-semibold">{term}</span>
                               <button
                                 onClick={(e) => removeRecentSearch(term, e)}
-                                className="w-4 h-4 rounded-full hover:bg-white/20 flex items-center justify-center text-[#888] hover:text-white transition-colors mr-1"
+                                className="w-4 h-4 rounded-full hover:bg-white/20 flex items-center justify-center text-[#888] hover:text-white transition-colors"
                                 title="הסר מחיפושים אחרונים"
                               >
                                 <X className="w-3 h-3" />
@@ -1593,44 +1877,63 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* Trending / Hot Searches */}
-                    <div className="flex flex-col gap-3">
-                      <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                        <Flame className="w-5 h-5 text-[#ff4b4b]" />
-                        <span>חיפושים פופולריים ביוטיוב</span>
-                      </h2>
-                      <div className="flex flex-wrap gap-2.5">
-                        {[
-                          'פאר טסי', 'עומר אדם', 'אושר כהן', 'טונה', 'עדן חסון',
-                          'רביד פלוטניק', 'יסמין מועלם', 'שירים שקטים', 'להיטים 2026', 'פסטיגל'
-                        ].map((suggestion, i) => (
-                          <button
-                            key={i}
-                            onClick={() => {
-                              setSearchQuery(suggestion);
-                              addRecentSearch(suggestion);
-                            }}
-                            className="bg-[#181818] hover:bg-[#252525] border border-white/10 hover:border-spotify-green/50 text-[#e0e0e0] hover:text-white text-xs font-semibold px-4 py-2 rounded-full transition-all flex items-center gap-2 active:scale-95 shadow-sm"
-                          >
-                            <Sparkles className="w-3.5 h-3.5 text-spotify-green flex-shrink-0" />
-                            <span>{suggestion}</span>
-                          </button>
-                        ))}
+                    {/* Trending / Hot Searches (deduplicated against Recent Searches) */}
+                    {trendingSuggestions.length > 0 && (
+                      <div className="flex flex-col gap-3">
+                        <h2 className="text-lg font-bold text-white flex items-center gap-2">
+                          <TrendingUp className="w-4 h-4 text-spotify-green" />
+                          <span>חיפושים חמים</span>
+                        </h2>
+                        <div className="flex flex-wrap gap-2">
+                          {trendingSuggestions.map((suggestion) => (
+                            <button
+                              key={suggestion}
+                              onClick={() => {
+                                setSearchQuery(suggestion);
+                                executeImmediateSearch(suggestion);
+                              }}
+                              className="bg-[#181818] hover:bg-[#262626] border border-white/10 hover:border-white/25 text-[#e5e5e5] hover:text-white text-xs font-semibold px-3.5 py-2 rounded-full transition-all active:scale-95"
+                            >
+                              <span dir="auto">{suggestion}</span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 )}
 
-                {/* Search in progress */}
-                {isSearching ? (
-                  <div className="flex flex-col items-center justify-center py-20 text-[#b3b3b3] gap-3">
-                    <Loader2 className="w-8 h-8 animate-spin text-spotify-green" />
-                    <span className="text-base font-bold text-white">מחפש שירים ואמנים ביוטיוב...</span>
-                    <span className="text-xs text-[#888]">שולף תוצאות רשמיות באיכות אולפן מיוטיוב</span>
+                {/* Spotify-Style Skeleton Shimmer Loader while searching */}
+                {isSearching && searchResults.length === 0 ? (
+                  <div className="flex flex-col gap-5 animate-pulse">
+                    <div className="flex items-center gap-2">
+                      <div className="h-7 w-20 rounded-full bg-white/10" />
+                      <div className="h-7 w-24 rounded-full bg-white/10" />
+                      <div className="h-7 w-20 rounded-full bg-white/10" />
+                    </div>
+                    <div className="bg-[#181818] rounded-xl p-5 flex items-center gap-4">
+                      <div className="w-24 h-24 rounded-lg bg-white/10 flex-shrink-0" />
+                      <div className="flex flex-col gap-2.5 flex-1">
+                        <div className="h-6 w-2/3 rounded bg-white/10" />
+                        <div className="h-4 w-1/3 rounded bg-white/10" />
+                      </div>
+                    </div>
+                    <div className="flex flex-col gap-2.5">
+                      {[0, 1, 2, 3, 4].map((n) => (
+                        <div key={n} className="flex items-center gap-3 px-3 py-2 rounded-lg bg-[#161616]">
+                          <div className="w-10 h-10 rounded bg-white/10 flex-shrink-0" />
+                          <div className="flex flex-col gap-2 flex-1">
+                            <div className="h-3.5 w-1/2 rounded bg-white/10" />
+                            <div className="h-3 w-1/4 rounded bg-white/10" />
+                          </div>
+                          <div className="h-3 w-8 rounded bg-white/10" />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ) : searchResults.length > 0 ? (
                   <div className="flex flex-col gap-6">
-                    {/* Quick Filters & Actions Bar */}
+                    {/* Meaningful Filter Pills & Play All Action */}
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         onClick={() => setActiveSearchFilter('all')}
@@ -1642,92 +1945,150 @@ export default function App() {
                       >
                         הכל ({searchResults.length})
                       </button>
+                      {studioTracks.length > 0 && (
+                        <button
+                          onClick={() => setActiveSearchFilter('studio')}
+                          className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
+                            activeSearchFilter === 'studio'
+                              ? 'bg-white text-black shadow-md'
+                              : 'bg-[#222222] text-[#b3b3b3] hover:text-white hover:bg-[#2c2c2c]'
+                          }`}
+                        >
+                          <Disc3 className="w-3.5 h-3.5" />
+                          <span>אולפן רשמי ({studioTracks.length})</span>
+                        </button>
+                      )}
+                      {videoTracks.length > 0 && (
+                        <button
+                          onClick={() => setActiveSearchFilter('videos')}
+                          className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all flex items-center gap-1.5 ${
+                            activeSearchFilter === 'videos'
+                              ? 'bg-white text-black shadow-md'
+                              : 'bg-[#222222] text-[#b3b3b3] hover:text-white hover:bg-[#2c2c2c]'
+                          }`}
+                        >
+                          <Film className="w-3.5 h-3.5" />
+                          <span>קליפים ({videoTracks.length})</span>
+                        </button>
+                      )}
+                      {isSearching && (
+                        <Loader2 className="w-4 h-4 animate-spin text-spotify-green mr-1" />
+                      )}
                       <button
-                        onClick={() => setActiveSearchFilter('songs')}
-                        className={`px-4 py-1.5 rounded-full text-xs font-bold transition-all ${
-                          activeSearchFilter === 'songs'
-                            ? 'bg-white text-black shadow-md'
-                            : 'bg-[#222222] text-[#b3b3b3] hover:text-white hover:bg-[#2c2c2c]'
-                        }`}
-                      >
-                        שירים בלבד
-                      </button>
-                      <button
-                        onClick={() => handlePlayTrack(searchResults[0], searchResults, 0)}
+                        onClick={() => filteredResults.length > 0 && handlePlayTrack(filteredResults[0], filteredResults, 0)}
                         className="mr-auto px-4 py-1.5 rounded-full bg-spotify-green text-black hover:scale-105 active:scale-95 transition-all text-xs font-bold flex items-center gap-1.5 shadow-lg"
                       >
                         <Play className="w-3.5 h-3.5 fill-black" />
-                        <span>נגן את כל התוצאות</span>
+                        <span>נגן הכל</span>
                       </button>
                     </div>
 
-                    {/* Top Result + Top 4 Songs layout (when filter is 'all') */}
-                    {activeSearchFilter === 'all' && (
-                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                        {/* Top Result Card ("התוצאה העליונה") */}
-                        <div className="lg:col-span-5 flex flex-col gap-3">
-                          <h2 className="text-xl md:text-2xl font-bold text-white">התוצאה העליונה</h2>
+                    {/* Top Result + Top 4 Songs layout (adapts cleanly to <main> width so titles NEVER crush!) */}
+                    {activeSearchFilter === 'all' && filteredResults.length > 0 && (
+                      <div className={`grid grid-cols-1 gap-6 ${showNowPlayingPanel ? '2xl:grid-cols-12' : 'lg:grid-cols-12'}`}>
+                        {/* Top Result Hero Card ("התוצאה העליונה") */}
+                        <div className={`${showNowPlayingPanel ? '2xl:col-span-5' : 'lg:col-span-5'} flex flex-col gap-3`}>
+                          <h2 className="text-xl font-bold text-white">התוצאה העליונה</h2>
                           {(() => {
-                            const topTrack = searchResults[0];
+                            const topTrack = filteredResults[0];
                             const isCurrent = isSameTrack(player.currentTrack, topTrack);
                             const isCurrentPlaying = isCurrent && player.isPlaying;
                             const isCurrentLoading = isCurrent && player.isLoading;
+                            const topLiked = isTrackLiked(topTrack);
+                            const topDownloaded = isTrackInIdSet(topTrack, downloadedIds);
+                            const topDownloading = isTrackInIdSet(topTrack, downloadingIds) || isTrackInIdSet(topTrack, queuedDownloadIds);
                             return (
                               <div
-                                onClick={() => handlePlayTrack(topTrack, searchResults, 0)}
-                                className="relative group bg-[#181818] hover:bg-[#282828] p-5 rounded-lg transition-colors cursor-pointer flex flex-col justify-between min-h-[220px]"
+                                onClick={() => handlePlayTrack(topTrack, filteredResults, 0)}
+                                className="relative group bg-gradient-to-br from-[#232323] via-[#1a1a1a] to-[#151515] hover:from-[#2b2b2b] hover:to-[#1f1f1f] border border-white/[0.06] p-5 rounded-xl transition-all duration-200 cursor-pointer flex flex-row 2xl:flex-col items-center 2xl:items-start gap-4 min-h-[136px] 2xl:min-h-[220px] shadow-lg"
                               >
-                                <div className="flex flex-col gap-3">
+                                <div className="w-24 h-24 md:w-28 md:h-28 rounded-lg bg-[#282828] overflow-hidden flex-shrink-0 shadow-2xl">
                                   {topTrack.thumbnail ? (
                                     <img
                                       src={topTrack.thumbnail}
                                       alt={topTrack.title}
-                                      className="w-24 h-24 md:w-28 md:h-28 rounded-md object-cover shadow-2xl"
+                                      decoding="async"
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                       onError={(e) => {
                                         e.target.style.display = 'none';
                                       }}
                                     />
                                   ) : (
-                                    <div className="w-24 h-24 md:w-28 md:h-28 rounded-md bg-[#282828] flex items-center justify-center shadow-2xl">
+                                    <div className="w-full h-full flex items-center justify-center">
                                       <Music2 className="w-10 h-10 text-[#b3b3b3]" />
                                     </div>
                                   )}
-                                  <div>
-                                    <h3 dir="auto" className="text-2xl md:text-3xl font-extrabold text-white line-clamp-1">
-                                      {topTrack.title}
-                                    </h3>
-                                    <div className="flex items-center gap-2 mt-2 text-sm text-[#b3b3b3]">
-                                      <span className="font-medium text-white">{topTrack.artist || 'אמן לא ידוע'}</span>
-                                      <span className="bg-[#121212] text-xs font-bold px-2.5 py-0.5 rounded-full text-white">שיר</span>
-                                    </div>
+                                </div>
+
+                                <div className="flex flex-col min-w-0 flex-1 text-right gap-1.5">
+                                  <h3 dir="auto" className="text-xl md:text-2xl font-extrabold text-white truncate leading-tight">
+                                    {topTrack.title}
+                                  </h3>
+                                  <div className="flex items-center gap-2 flex-wrap text-sm text-[#b3b3b3]">
+                                    <span dir="auto" className="font-semibold text-white/90 truncate max-w-[200px]">
+                                      {topTrack.artist || 'אמן לא ידוע'}
+                                    </span>
+                                    <span className="bg-black/40 border border-white/10 text-[11px] font-bold px-2.5 py-0.5 rounded-full text-white/90">
+                                      {topTrack.isOfficialAudio || topTrack.isTopic ? 'אולפן רשמי' : 'שיר'}
+                                    </span>
+                                  </div>
+
+                                  {/* Direct quick actions right on Top Result */}
+                                  <div className="flex items-center gap-2 mt-2" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      onClick={() => handlePlayTrack(topTrack, filteredResults, 0)}
+                                      className="h-9 px-4 rounded-full bg-spotify-green hover:bg-spotify-green-hover text-black font-extrabold text-xs flex items-center gap-1.5 shadow-md hover:scale-105 active:scale-95 transition-transform"
+                                    >
+                                      {isCurrentLoading ? (
+                                        <Loader2 className="w-4 h-4 animate-spin text-black" />
+                                      ) : isCurrentPlaying ? (
+                                        <Pause className="w-4 h-4 fill-black" />
+                                      ) : (
+                                        <Play className="w-4 h-4 fill-black translate-x-0.5" />
+                                      )}
+                                      <span>{isCurrentPlaying ? 'השהה' : 'נגן'}</span>
+                                    </button>
+                                    <button
+                                      onClick={() => handleToggleLike(topTrack)}
+                                      title={topLiked ? 'הסר ממועדפים' : 'שמור במועדפים'}
+                                      className={`w-9 h-9 rounded-full flex items-center justify-center transition-all ${
+                                        topLiked ? 'bg-spotify-green/20 text-spotify-green' : 'bg-white/10 hover:bg-white/20 text-white'
+                                      }`}
+                                    >
+                                      <Heart className={`w-4 h-4 ${topLiked ? 'fill-spotify-green' : ''}`} />
+                                    </button>
+                                    <button
+                                      onClick={() => !topDownloaded && !topDownloading && handleDownloadTrack(topTrack)}
+                                      title={topDownloaded ? 'שמור אופליין' : 'הורד לאופליין'}
+                                      className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all"
+                                    >
+                                      {topDownloading ? (
+                                        <Loader2 className="w-4 h-4 text-spotify-green animate-spin" />
+                                      ) : topDownloaded ? (
+                                        <ArrowDownCircle className="w-4 h-4 fill-spotify-green text-black" />
+                                      ) : (
+                                        <ArrowDownCircle className="w-4 h-4" />
+                                      )}
+                                    </button>
+                                    <button
+                                      onClick={() => handleOpenAddToPlaylist(topTrack)}
+                                      title="הוסף לפלייליסט"
+                                      className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-all"
+                                    >
+                                      <ListPlus className="w-4 h-4" />
+                                    </button>
                                   </div>
                                 </div>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handlePlayTrack(topTrack, searchResults, 0);
-                                  }}
-                                  className="absolute bottom-5 left-5 w-12 h-12 rounded-full bg-spotify-green text-black flex items-center justify-center shadow-xl opacity-0 translate-y-2 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-200 hover:scale-105 active:scale-95"
-                                  title={isCurrentPlaying ? 'השהה' : 'נגן'}
-                                >
-                                  {isCurrentLoading ? (
-                                    <Loader2 className="w-5 h-5 animate-spin text-black" />
-                                  ) : isCurrentPlaying ? (
-                                    <Pause className="w-5 h-5 fill-black" />
-                                  ) : (
-                                    <Play className="w-5 h-5 fill-black translate-x-0.5" />
-                                  )}
-                                </button>
                               </div>
                             );
                           })()}
                         </div>
 
                         {/* Top 4 Songs List ("שירים") */}
-                        <div className="lg:col-span-7 flex flex-col gap-3">
-                          <h2 className="text-xl md:text-2xl font-bold text-white">שירים</h2>
+                        <div className={`${showNowPlayingPanel ? '2xl:col-span-7' : 'lg:col-span-7'} flex flex-col gap-3`}>
+                          <h2 className="text-xl font-bold text-white">שירים מובילים</h2>
                           <div className="flex flex-col">
-                            {searchResults.slice(0, 4).map((track, idx) => (
+                            {filteredResults.slice(0, 4).map((track, idx) => (
                               <TrackRow
                                 key={track.id || idx}
                                 index={idx}
@@ -1736,8 +2097,8 @@ export default function App() {
                                 isCurrentTrack={isSameTrack(player.currentTrack, track)}
                                 isPlaying={player.isPlaying}
                                 isLoading={player.isLoading}
-                                onPlay={(t) => handlePlayTrack(t, searchResults, idx)}
-                                isLiked={likedSongs.some(s => isSameTrack(s, track))}
+                                onPlay={(t) => handlePlayTrack(t, filteredResults, idx)}
+                                isLiked={isTrackLiked(track)}
                                 onToggleLike={handleToggleLike}
                                 isDownloaded={isTrackInIdSet(track, downloadedIds)}
                                 isDownloading={isTrackInIdSet(track, downloadingIds)}
@@ -1758,14 +2119,18 @@ export default function App() {
                     )}
 
                     {/* All / More Results */}
-                    {((activeSearchFilter === 'all' && searchResults.length > 4) || activeSearchFilter === 'songs') && (
-                      <div className="flex flex-col gap-2 mt-2">
+                    {((activeSearchFilter === 'all' && filteredResults.length > 4) || activeSearchFilter !== 'all') && (
+                      <div className="flex flex-col gap-2 mt-1">
                         <h2 className="text-xl font-bold text-white px-2">
-                          {activeSearchFilter === 'songs' ? 'כל השירים' : 'תוצאות נוספות'}
+                          {activeSearchFilter === 'studio'
+                            ? 'שירי אולפן רשמיים'
+                            : activeSearchFilter === 'videos'
+                            ? 'קליפים וביצועים'
+                            : 'תוצאות נוספות'}
                         </h2>
                         <div className="flex flex-col">
-                          {(activeSearchFilter === 'songs' ? searchResults : searchResults.slice(4)).map((track, idx) => {
-                            const actualIdx = activeSearchFilter === 'songs' ? idx : idx + 4;
+                          {(activeSearchFilter !== 'all' ? filteredResults : filteredResults.slice(4)).map((track, idx) => {
+                            const actualIdx = activeSearchFilter !== 'all' ? idx : idx + 4;
                             return (
                               <TrackRow
                                 key={track.id || actualIdx}
@@ -1774,8 +2139,8 @@ export default function App() {
                                 isCurrentTrack={isSameTrack(player.currentTrack, track)}
                                 isPlaying={player.isPlaying}
                                 isLoading={player.isLoading}
-                                onPlay={(t) => handlePlayTrack(t, searchResults, actualIdx)}
-                                isLiked={likedSongs.some(s => isSameTrack(s, track))}
+                                onPlay={(t) => handlePlayTrack(t, filteredResults, actualIdx)}
+                                isLiked={isTrackLiked(track)}
                                 onToggleLike={handleToggleLike}
                                 isDownloaded={isTrackInIdSet(track, downloadedIds)}
                                 isDownloading={isTrackInIdSet(track, downloadingIds)}
@@ -1813,30 +2178,34 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="flex flex-col gap-3 mt-1">
-                    <h2 className="font-bold text-base text-white">עיון בכל הקטגוריות</h2>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                      {BROWSE_CATEGORIES.map((cat, idx) => (
-                        <div
-                          key={idx}
-                          onClick={() => {
-                            setSearchQuery(cat.query);
-                            addRecentSearch(cat.title);
-                          }}
-                          className={`${cat.color} h-24 sm:h-28 rounded-[8px] p-3.5 relative overflow-hidden cursor-pointer hover:scale-[1.02] active:scale-[0.98] transition-transform shadow-md`}
-                        >
-                          <span className="font-extrabold text-base text-white leading-snug block max-w-[75%] text-right">
-                            {cat.title}
-                          </span>
-                          <div className="w-16 h-16 rounded shadow-lg bg-black/25 absolute -bottom-2 -left-2 rotate-[25deg] flex items-center justify-center">
-                            <Music2 className="w-7 h-7 text-white/70" />
+                    <h2 className="font-bold text-lg text-white">עיון בכל הקטגוריות</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                      {BROWSE_CATEGORIES.map((cat, idx) => {
+                        const CatIcon = cat.icon || Music2;
+                        return (
+                          <div
+                            key={cat.title}
+                            onClick={() => {
+                              setSearchQuery(cat.query);
+                              executeImmediateSearch(cat.query);
+                            }}
+                            className={`${cat.color} h-24 sm:h-28 rounded-xl p-4 relative overflow-hidden cursor-pointer hover:scale-[1.02] hover:brightness-110 active:scale-[0.98] transition-all duration-200 shadow-lg border border-white/10`}
+                          >
+                            <span className="font-extrabold text-[15px] sm:text-base text-white leading-snug block max-w-[78%] text-right drop-shadow-sm">
+                              {cat.title}
+                            </span>
+                            <div className="w-16 h-16 rounded-xl shadow-[0_8px_20px_rgba(0,0,0,0.45)] bg-black/25 backdrop-blur-[2px] border border-white/10 absolute -bottom-2.5 -left-2.5 rotate-[22deg] flex items-center justify-center">
+                              <CatIcon className="w-7 h-7 text-white/85" />
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             {/* ==================== VIEW: YOUR LIBRARY ==================== */}
             {currentView === 'library' && (

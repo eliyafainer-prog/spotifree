@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const path = require('path');
 const fs = require('fs');
-const { searchTracks, getTrendingTracks, getHomeCatalog } = require('../services/search');
+const { searchTracks, getSearchSuggestions, getTrendingTracks, getHomeCatalog } = require('../services/search');
 const { getAudioStreamUrl, pipeStream } = require('../services/stream');
 const { pipeOfflineDownload } = require('../services/offlineDownloader');
 const { getLyrics } = require('../services/lyrics');
@@ -49,6 +49,17 @@ router.get('/tunnel/active', (req, res) => {
 /**
  * Search tracks
  */
+router.get('/suggest', async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) return res.json({ suggestions: [] });
+  try {
+    const suggestions = await getSearchSuggestions(q);
+    res.json({ suggestions });
+  } catch (err) {
+    res.json({ suggestions: [] });
+  }
+});
+
 router.get('/search', async (req, res) => {
   const q = req.query.q;
   if (!q) {

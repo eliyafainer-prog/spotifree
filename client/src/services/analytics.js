@@ -37,16 +37,35 @@ export function recordTrackPlay(track) {
   }
 }
 
+let pendingListeningSeconds = 0;
+let lastListeningFlush = 0;
+
+function flushListeningSeconds() {
+  if (pendingListeningSeconds <= 0) return;
+  const toFlush = pendingListeningSeconds;
+  pendingListeningSeconds = 0;
+  lastListeningFlush = Date.now();
+  try {
+    const current = parseFloat(localStorage.getItem('spotifree_total_seconds') || '0');
+    localStorage.setItem('spotifree_total_seconds', (current + toFlush).toString());
+  } catch (e) {}
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushListeningSeconds);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushListeningSeconds();
+  });
+}
+
 /**
- * Record seconds of listening time
+ * Record seconds of listening time (batched every 15s to eliminate 1Hz synchronous localStorage stalls)
  */
 export function recordListeningSeconds(seconds) {
   if (!seconds || seconds <= 0) return;
-  try {
-    const current = parseFloat(localStorage.getItem('spotifree_total_seconds') || '0');
-    localStorage.setItem('spotifree_total_seconds', (current + seconds).toString());
-  } catch (e) {
-    // Ignored
+  pendingListeningSeconds += seconds;
+  if (Date.now() - lastListeningFlush >= 15000) {
+    flushListeningSeconds();
   }
 }
 

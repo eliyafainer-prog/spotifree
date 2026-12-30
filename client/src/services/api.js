@@ -292,6 +292,36 @@ export function isHomeCatalogCacheFresh(maxAgeMs = 10 * 60 * 1000) {
   return false;
 }
 
+const clientSuggestCache = new Map();
+
+/**
+ * Ultra-fast YouTube live autocomplete suggestions (~90ms fresh, 0ms cached)
+ */
+export async function getSearchSuggestions(query, signal = undefined) {
+  const trimmed = String(query || '').trim();
+  if (trimmed.length < 2) return [];
+  const key = trimmed.toLowerCase();
+  if (clientSuggestCache.has(key)) {
+    return clientSuggestCache.get(key);
+  }
+  try {
+    const res = await fetchWithFailover(
+      `/api/suggest?q=${encodeURIComponent(trimmed)}`,
+      signal ? { signal } : {}
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const list = Array.isArray(data.suggestions) ? data.suggestions : [];
+    if (clientSuggestCache.size > 150) {
+      clientSuggestCache.delete(clientSuggestCache.keys().next().value);
+    }
+    if (list.length > 0) clientSuggestCache.set(key, list);
+    return list;
+  } catch (e) {
+    return [];
+  }
+}
+
 /**
  * Search tracks with client-side caching & instant failover
  */
