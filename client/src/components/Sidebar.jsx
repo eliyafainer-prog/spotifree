@@ -70,7 +70,7 @@ export function PlaylistThumb({ playlist, className = 'w-12 h-12 rounded-[4px]' 
   );
 }
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   currentView,
   setCurrentView,
   playlists,
@@ -84,6 +84,17 @@ export function Sidebar({
   const [libFilter, setLibFilter] = useState('all'); // 'all' | 'playlists' | 'albums'
   const [libSearch, setLibSearch] = useState('');
   const [showLibSearch, setShowLibSearch] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(() => {
+    try { return localStorage.getItem('spotifree_sidebar_collapsed') === 'true'; } catch (e) { return false; }
+  });
+
+  const toggleCollapsed = () => {
+    setIsCollapsed(prev => {
+      const next = !prev;
+      try { localStorage.setItem('spotifree_sidebar_collapsed', String(next)); } catch (e) {}
+      return next;
+    });
+  };
 
   const filteredPlaylists = playlists.filter((pl) => {
     if (libFilter === 'albums' && pl.type !== 'album') return false;
@@ -95,42 +106,55 @@ export function Sidebar({
   });
 
   return (
-    <aside className="hidden md:flex flex-col w-[280px] lg:w-[320px] xl:w-[340px] flex-shrink-0 bg-[#121212] rounded-lg select-none h-full overflow-hidden">
-      {/* Top Header: הספרייה on the right, + יצירה pill on the left (Exact match to Image 1) */}
-      <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
+    <aside
+      className={`hidden md:flex flex-col flex-shrink-0 bg-[#121212] rounded-lg select-none h-full overflow-hidden transition-[width] duration-200 ${
+        isCollapsed ? 'w-[72px]' : 'w-[272px] lg:w-[296px] xl:w-[320px]'
+      }`}
+    >
+      {/* Top Header: Authentic Spotify Library collapse toggle + יצירה pill */}
+      <div className={`flex items-center ${isCollapsed ? 'justify-center flex-col gap-3 px-2 pt-3 pb-2' : 'justify-between px-4 pt-3.5 pb-2'}`}>
         <button
-          onClick={() => {
-            setCurrentView('library');
-            setSelectedPlaylistId(null);
-          }}
+          onClick={toggleCollapsed}
+          title={isCollapsed ? 'הרחב את הספרייה' : 'כווץ את הספרייה'}
           className="flex items-center gap-2.5 text-[#b3b3b3] hover:text-white transition-colors font-bold text-base"
         >
-          <Library className="w-5 h-5 flex-shrink-0" />
-          <span>הספרייה</span>
+          <Library className="w-6 h-6 flex-shrink-0" />
+          {!isCollapsed && <span>הספרייה</span>}
         </button>
 
-        <div className="flex items-center gap-1.5">
+        {!isCollapsed ? (
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={openImportModal}
+              title="ייבוא או יצירת פלייליסט"
+              className="flex items-center gap-1.5 bg-[#1f1f1f] hover:bg-[#2a2a2a] text-white text-xs font-bold px-3.5 py-1.5 rounded-full transition-colors"
+            >
+              <Plus className="w-4 h-4 text-[#b3b3b3]" />
+              <span>יצירה</span>
+            </button>
+            {onCreatePlaylist && (
+              <button
+                onClick={onCreatePlaylist}
+                title="פלייליסט ריק חדש"
+                className="p-2 rounded-full text-[#b3b3b3] hover:text-white hover:bg-[#1f1f1f] transition-colors"
+              >
+                <ListPlus className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        ) : (
           <button
             onClick={openImportModal}
             title="ייבוא או יצירת פלייליסט"
-            className="flex items-center gap-1.5 bg-[#1f1f1f] hover:bg-[#2a2a2a] text-white text-xs font-bold px-3.5 py-1.5 rounded-full transition-colors"
+            className="w-9 h-9 rounded-full bg-[#1f1f1f] hover:bg-[#2a2a2a] text-[#b3b3b3] hover:text-white flex items-center justify-center transition-colors"
           >
-            <Plus className="w-4 h-4 text-[#b3b3b3]" />
-            <span>יצירה</span>
+            <Plus className="w-5 h-5" />
           </button>
-          {onCreatePlaylist && (
-            <button
-              onClick={onCreatePlaylist}
-              title="פלייליסט ריק חדש"
-              className="p-2 rounded-full text-[#b3b3b3] hover:text-white hover:bg-[#1f1f1f] transition-colors"
-            >
-              <ListPlus className="w-4 h-4" />
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Filter Pills Row: פלייליסטים | אמנים | אלבומים (Exact match to Image 1) */}
+      {/* Filter Pills Row: hidden when collapsed */}
+      {!isCollapsed && (
       <div className="flex items-center gap-2 px-4 py-2 overflow-x-auto no-scrollbar">
         <button
           onClick={() => setLibFilter(prev => (prev === 'playlists' ? 'all' : 'playlists'))}
@@ -166,8 +190,10 @@ export function Sidebar({
           הורדות
         </button>
       </div>
+      )}
 
-      {/* Sub-header: Search Icon on right, לאחרונה ≡ on left (Exact match to Image 1) */}
+      {/* Sub-header: Search Icon on right, לאחרונה ≡ on left */}
+      {!isCollapsed && (
       <div className="flex items-center justify-between px-4 py-1.5 text-[#b3b3b3]">
         {showLibSearch ? (
           <input
@@ -194,9 +220,10 @@ export function Sidebar({
           <List className="w-4 h-4" />
         </div>
       </div>
+      )}
 
       {/* Scrollable Library Items List */}
-      <div className="flex-1 overflow-y-auto px-2 py-1 flex flex-col gap-0.5">
+      <div className="flex-1 overflow-y-auto no-scrollbar px-2 py-1 flex flex-col gap-0.5">
         {/* Pinned: שירים שאהבתם (hidden when filtering strictly by Albums) */}
         {libFilter !== 'albums' && (
           <button
@@ -204,22 +231,25 @@ export function Sidebar({
               setCurrentView('liked');
               setSelectedPlaylistId(null);
             }}
-            className={`flex items-center gap-3 p-2 rounded-md text-right transition-colors ${
-              currentView === 'liked' ? 'bg-[#232323]' : 'hover:bg-[#1a1a1a]'
+            title="שירים שאהבתם"
+            className={`flex items-center ${isCollapsed ? 'justify-center p-1.5' : 'gap-3 p-2'} rounded-md text-right transition-colors ${
+              currentView === 'liked' ? 'bg-[#282828]' : 'hover:bg-[#1f1f1f]'
             }`}
           >
             <div className="w-12 h-12 rounded-[4px] bg-gradient-to-br from-[#450af5] via-[#8e8ee5] to-[#c4efd9] flex items-center justify-center text-white flex-shrink-0 shadow-sm">
               <Heart className="w-5 h-5 fill-white" />
             </div>
-            <div className="flex flex-col min-w-0 flex-1 text-right">
-              <span className={`text-[15px] font-semibold truncate ${currentView === 'liked' ? 'text-spotify-green' : 'text-white'}`}>
-                שירים שאהבתם
-              </span>
-              <div className="flex items-center gap-1.5 text-xs text-[#b3b3b3] mt-0.5">
-                <Pin className="w-3.5 h-3.5 fill-spotify-green text-spotify-green rotate-45 flex-shrink-0" />
-                <span className="truncate">פלייליסט • {likedCount === 1 ? 'שיר אחד' : `${likedCount} שירים`}</span>
+            {!isCollapsed && (
+              <div className="flex flex-col min-w-0 flex-1 text-right">
+                <span className={`text-[15px] font-semibold truncate ${currentView === 'liked' ? 'text-spotify-green' : 'text-white'}`}>
+                  שירים שאהבתם
+                </span>
+                <div className="flex items-center gap-1.5 text-xs text-[#b3b3b3] mt-0.5">
+                  <Pin className="w-3.5 h-3.5 fill-spotify-green text-spotify-green rotate-45 flex-shrink-0" />
+                  <span className="truncate">פלייליסט • {likedCount === 1 ? 'שיר אחד' : `${likedCount} שירים`}</span>
+                </div>
               </div>
-            </div>
+            )}
           </button>
         )}
 
@@ -230,21 +260,24 @@ export function Sidebar({
               setCurrentView('offline');
               setSelectedPlaylistId(null);
             }}
-            className={`flex items-center gap-3 p-2 rounded-md text-right transition-colors ${
-              currentView === 'offline' ? 'bg-[#232323]' : 'hover:bg-[#1a1a1a]'
+            title="הורדות אופליין"
+            className={`flex items-center ${isCollapsed ? 'justify-center p-1.5' : 'gap-3 p-2'} rounded-md text-right transition-colors ${
+              currentView === 'offline' ? 'bg-[#282828]' : 'hover:bg-[#1f1f1f]'
             }`}
           >
             <div className="w-12 h-12 rounded-[4px] bg-gradient-to-br from-emerald-700 to-teal-900 flex items-center justify-center text-spotify-green flex-shrink-0">
               <ArrowDownCircle className="w-6 h-6 fill-spotify-green text-black" />
             </div>
-            <div className="flex flex-col min-w-0 flex-1 text-right">
-              <span className={`text-[15px] font-semibold truncate ${currentView === 'offline' ? 'text-spotify-green' : 'text-white'}`}>
-                הורדות אופליין
-              </span>
-              <span className="text-xs text-[#b3b3b3] truncate mt-0.5">
-                שמורים במכשיר • {downloadedCount === 1 ? 'שיר אחד' : `${downloadedCount} שירים`}
-              </span>
-            </div>
+            {!isCollapsed && (
+              <div className="flex flex-col min-w-0 flex-1 text-right">
+                <span className={`text-[15px] font-semibold truncate ${currentView === 'offline' ? 'text-spotify-green' : 'text-white'}`}>
+                  הורדות אופליין
+                </span>
+                <span className="text-xs text-[#b3b3b3] truncate mt-0.5">
+                  שמורים במכשיר • {downloadedCount === 1 ? 'שיר אחד' : `${downloadedCount} שירים`}
+                </span>
+              </div>
+            )}
           </button>
         )}
 
@@ -258,23 +291,26 @@ export function Sidebar({
                 setSelectedPlaylistId(pl.id);
                 setCurrentView('playlist');
               }}
-              className={`flex items-center gap-3 p-2 rounded-md text-right transition-colors ${
-                isSelected ? 'bg-[#232323]' : 'hover:bg-[#1a1a1a]'
+              title={pl.title}
+              className={`flex items-center ${isCollapsed ? 'justify-center p-1.5' : 'gap-3 p-2'} rounded-md text-right transition-colors ${
+                isSelected ? 'bg-[#282828]' : 'hover:bg-[#1f1f1f]'
               }`}
             >
               <PlaylistThumb playlist={pl} className="w-12 h-12 rounded-[4px]" />
-              <div className="flex flex-col min-w-0 flex-1 text-right">
-                <span className={`text-[15px] font-semibold truncate ${isSelected ? 'text-spotify-green' : 'text-white'}`}>
-                  {pl.title}
-                </span>
-                <span className="text-xs text-[#b3b3b3] truncate mt-0.5">
-                  {pl.type === 'album' ? 'אלבום' : 'פלייליסט'} • SpotiFree
-                </span>
-              </div>
+              {!isCollapsed && (
+                <div className="flex flex-col min-w-0 flex-1 text-right">
+                  <span className={`text-[15px] font-semibold truncate ${isSelected ? 'text-spotify-green' : 'text-white'}`}>
+                    {pl.title}
+                  </span>
+                  <span className="text-xs text-[#b3b3b3] truncate mt-0.5">
+                    {pl.type === 'album' ? 'אלבום' : 'פלייליסט'} • SpotiFree
+                  </span>
+                </div>
+              )}
             </button>
           );
         })}
       </div>
     </aside>
   );
-}
+});

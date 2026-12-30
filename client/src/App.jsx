@@ -73,6 +73,7 @@ import { MobileNav } from './components/MobileNav';
 import { PlayerBar } from './components/PlayerBar';
 import { TrackRow } from './components/TrackRow';
 import { isNativeApp } from './services/nativeAudio';
+import { toggleMiniPlayer, syncMiniPlayerState } from './services/miniPlayerPip';
 
 // Code-split heavy secondary views & modals so initial Home/Search JS bundle stays tiny & instant
 const FullscreenPlayer = lazy(() => import('./components/FullscreenPlayer').then(m => ({ default: m.FullscreenPlayer })));
@@ -212,6 +213,18 @@ export default function App() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState(null);
   const [showNowPlayingPanel, setShowNowPlayingPanel] = useState(true);
   const [mobileProfileMenuOpen, setMobileProfileMenuOpen] = useState(false);
+  const [homeAmbientHue, setHomeAmbientHue] = useState('from-[#3b2667]/65 via-[#1e1535]/30');
+  const desktopSearchInputRef = useRef(null);
+
+  // Sync floating Spotify Mini-Player (Document PiP) whenever track/play state changes
+  useEffect(() => {
+    syncMiniPlayerState({
+      currentTrack: player.currentTrack,
+      isPlaying: player.isPlaying,
+      duration: player.duration,
+      getCurrentTime: player.getCurrentTime
+    });
+  }, [player.currentTrack, player.isPlaying, player.duration, player.getCurrentTime]);
 
   // Desktop History Navigation
   const [navHistory, setNavHistory] = useState([{ view: 'home', playlistId: null }]);
@@ -391,6 +404,26 @@ export default function App() {
       player.clearPlaybackError();
     }
   }, [player.playbackError, player.clearPlaybackError, showToast]);
+
+  const handleToggleMiniPlayer = useCallback(async () => {
+    const res = await toggleMiniPlayer({
+      currentTrack: player.currentTrack,
+      isPlaying: player.isPlaying,
+      duration: player.duration,
+      getCurrentTime: player.getCurrentTime,
+      subscribeCurrentTime: player.subscribeCurrentTime,
+      onTogglePlay: player.togglePlay,
+      onNext: player.nextTrack,
+      onPrev: player.prevTrack
+    });
+    if (!res.ok) {
+      if (res.reason === 'unsupported') {
+        showToast('המוזיקה ממשיכה לנגן ברקע גם כשעוברים טאב או ממזערים את החלון 🎵');
+      }
+    } else if (res.state === 'opened') {
+      showToast('מיני-נגן צף נפתח — אפשר לצאת מהחלון ולהמשיך להאזין!');
+    }
+  }, [player.currentTrack, player.isPlaying, player.duration, player.getCurrentTime, player.subscribeCurrentTime, player.togglePlay, player.nextTrack, player.prevTrack, showToast]);
 
   const handleLibraryRestored = useCallback(() => {
     setPlaylists(getPlaylists());
@@ -1070,7 +1103,20 @@ export default function App() {
 
   useEffect(() => {
     const handleKeyDown = (e) => {
+      // Spotify-style Ctrl+K or '/' focuses search immediately
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCurrentView('search');
+        desktopSearchInputRef.current?.focus();
+        return;
+      }
       if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        setCurrentView('search');
+        desktopSearchInputRef.current?.focus();
+        return;
+      }
       const p = playerRef.current;
 
       if (e.code === 'Space') {
@@ -1186,8 +1232,9 @@ export default function App() {
             >
               <Search className="w-5 h-5 text-[#b3b3b3] flex-shrink-0" />
               <input
+                ref={desktopSearchInputRef}
                 type="text"
-                placeholder="מה אתם רוצים לנגן? (חיפוש ביוטיוב)"
+                placeholder="מה תרצו לנגן?"
                 value={searchQuery}
                 onFocus={() => {
                   if (currentView !== 'search') setCurrentView('search');
@@ -1242,7 +1289,10 @@ export default function App() {
                   <X className="w-4 h-4" />
                 </button>
               ) : (
-                <div className="flex items-center gap-2.5 pr-2 border-r border-white/15 text-[#b3b3b3]">
+                <div className="flex items-center gap-2 pr-2 border-r border-white/15 text-[#b3b3b3]">
+                  <kbd className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold text-[#a7a7a7] bg-white/[0.06] border border-white/10 rounded">
+                    Ctrl K
+                  </kbd>
                   <FolderSearch
                     onClick={() => setCurrentView('search')}
                     className="w-5 h-5 hover:text-white cursor-pointer"
@@ -1369,9 +1419,9 @@ export default function App() {
 
         {/* Column 2 (Center): Main Content Feed */}
         <main className="flex-1 flex flex-col min-w-0 bg-[#121212] md:rounded-lg overflow-hidden relative">
-          {/* Subtle Ambient Purple/Indigo Top Gradient on Home View (Matches Image 1) */}
+          {/* Dynamic Spotify Ambient Top Gradient on Home View (shifts smoothly on Quick Pick hover!) */}
           {currentView === 'home' && (
-            <div className="hidden md:block absolute top-0 inset-x-0 h-64 bg-gradient-to-b from-[#3b2667]/60 via-[#1e1535]/30 to-transparent pointer-events-none" />
+            <div className={`absolute top-0 inset-x-0 h-72 bg-gradient-to-b ${homeAmbientHue} to-transparent pointer-events-none transition-all duration-700`} />
           )}
 
           {/* Top Bar inside Main Panel */}
@@ -1436,7 +1486,7 @@ export default function App() {
                     <Search className="w-5 h-5 absolute right-3.5 top-1/2 -translate-y-1/2 text-[#121212]" />
                     <input
                       type="text"
-                      placeholder="מה אתם רוצים לנגן? (ביוטיוב)"
+                      placeholder="מה תרצו לנגן?"
                       value={searchQuery}
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') setSearchQuery('');
@@ -1524,17 +1574,21 @@ export default function App() {
                 <h1 className="text-2xl md:text-3xl font-extrabold text-white tracking-tight pt-1">
                   {getSpotifyGreeting()}
                 </h1>
-                {/* Top 2x4 Compact Grid (Image 1 & Image 3) */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                {/* Authentic Spotify Quick Picks Grid (adapts to panel width so titles NEVER crush!) */}
+                <div
+                  className={`grid grid-cols-2 gap-2.5 ${showNowPlayingPanel ? '2xl:grid-cols-4' : 'lg:grid-cols-3 xl:grid-cols-4'}`}
+                  onMouseLeave={() => setHomeAmbientHue('from-[#3b2667]/65 via-[#1e1535]/30')}
+                >
                   {/* Card 1: שירים שאהבתם */}
                   <div
                     onClick={() => setCurrentView('liked')}
-                    className="flex items-center gap-2.5 h-[52px] bg-[#282828]/90 hover:bg-[#3e3e3e] active:bg-[#3e3e3e] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
+                    onMouseEnter={() => setHomeAmbientHue('from-[#450af5]/60 via-[#2a1068]/30')}
+                    className="flex items-center gap-3 h-[56px] sm:h-[64px] bg-white/[0.08] hover:bg-white/[0.18] active:bg-white/[0.22] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
                   >
-                    <div className="w-[52px] h-[52px] bg-gradient-to-br from-[#450af5] via-[#8e8ee5] to-[#c4efd9] flex items-center justify-center flex-shrink-0">
+                    <div className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] bg-gradient-to-br from-[#450af5] via-[#8e8ee5] to-[#c4efd9] flex items-center justify-center flex-shrink-0 shadow-md">
                       <Heart className="w-6 h-6 fill-white text-white" />
                     </div>
-                    <span className="flex-1 text-right font-bold text-[13px] text-white line-clamp-2 pr-0.5 pl-1 leading-tight">
+                    <span className="flex-1 text-right font-bold text-[13px] sm:text-[14px] text-white line-clamp-2 pr-0.5 pl-2 leading-tight">
                       שירים שאהבתם
                     </span>
                     {likedSongs.length > 0 && (
@@ -1543,7 +1597,7 @@ export default function App() {
                           e.stopPropagation();
                           handlePlayTrack(likedSongs[0], likedSongs, 0);
                         }}
-                        className="hidden sm:flex w-8 h-8 rounded-full bg-spotify-green text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2 flex-shrink-0"
+                        className="hidden sm:flex w-10 h-10 rounded-full bg-spotify-green hover:bg-[#3be477] text-black items-center justify-center shadow-[0_8px_16px_rgba(0,0,0,0.45)] opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2.5 flex-shrink-0"
                         title="נגן"
                       >
                         <Play className="w-4 h-4 fill-black text-black translate-x-0.5" />
@@ -1552,33 +1606,44 @@ export default function App() {
                   </div>
 
                   {/* User's Saved/Imported Playlists with 2x2 Collage Covers */}
-                  {playlists.slice(0, 6).map((pl) => (
-                    <div
-                      key={pl.id}
-                      onClick={() => {
-                        setSelectedPlaylistId(pl.id);
-                        setCurrentView('playlist');
-                      }}
-                      className="flex items-center gap-2.5 h-[52px] bg-[#282828]/90 hover:bg-[#3e3e3e] active:bg-[#3e3e3e] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
-                    >
-                      <PlaylistThumb playlist={pl} className="w-[52px] h-[52px]" />
-                      <span className="flex-1 text-right font-bold text-[13px] text-white line-clamp-2 pr-0.5 pl-1 leading-tight">
-                        {pl.title}
-                      </span>
-                      {pl.tracks?.length > 0 && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handlePlayTrack(pl.tracks[0], pl.tracks, 0);
-                          }}
-                          className="hidden sm:flex w-8 h-8 rounded-full bg-spotify-green text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2 flex-shrink-0"
-                          title="נגן פלייליסט"
-                        >
-                          <Play className="w-4 h-4 fill-black text-black translate-x-0.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                  {playlists.slice(0, 6).map((pl, pIdx) => {
+                    const hues = [
+                      'from-[#1e3a8a]/65 via-[#172554]/30',
+                      'from-[#14532d]/65 via-[#052e16]/30',
+                      'from-[#7c2d12]/65 via-[#431407]/30',
+                      'from-[#701a75]/65 via-[#4a044e]/30',
+                      'from-[#155e75]/65 via-[#083344]/30',
+                      'from-[#881337]/65 via-[#4c0519]/30'
+                    ];
+                    return (
+                      <div
+                        key={pl.id}
+                        onClick={() => {
+                          setSelectedPlaylistId(pl.id);
+                          setCurrentView('playlist');
+                        }}
+                        onMouseEnter={() => setHomeAmbientHue(hues[pIdx % hues.length])}
+                        className="flex items-center gap-3 h-[56px] sm:h-[64px] bg-white/[0.08] hover:bg-white/[0.18] active:bg-white/[0.22] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
+                      >
+                        <PlaylistThumb playlist={pl} className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] shadow-md" />
+                        <span className="flex-1 text-right font-bold text-[13px] sm:text-[14px] text-white line-clamp-2 pr-0.5 pl-2 leading-tight">
+                          {pl.title}
+                        </span>
+                        {pl.tracks?.length > 0 && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayTrack(pl.tracks[0], pl.tracks, 0);
+                            }}
+                            className="hidden sm:flex w-10 h-10 rounded-full bg-spotify-green hover:bg-[#3be477] text-black items-center justify-center shadow-[0_8px_16px_rgba(0,0,0,0.45)] opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2.5 flex-shrink-0"
+                            title="נגן פלייליסט"
+                          >
+                            <Play className="w-4 h-4 fill-black text-black translate-x-0.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
 
                   {/* Recent Tracks fill remaining slots in the top 8 grid if user has fewer than 6 playlists */}
                   {playlists.length < 6 &&
@@ -1586,20 +1651,21 @@ export default function App() {
                       <div
                         key={`top_rec_${t.id || idx}`}
                         onClick={() => handlePlayTrack(t, recentTracks, idx)}
-                        className="flex items-center gap-2.5 h-[52px] bg-[#282828]/90 hover:bg-[#3e3e3e] active:bg-[#3e3e3e] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
+                        onMouseEnter={() => setHomeAmbientHue('from-[#881337]/60 via-[#3f0a1d]/30')}
+                        className="flex items-center gap-3 h-[56px] sm:h-[64px] bg-white/[0.08] hover:bg-white/[0.18] active:bg-white/[0.22] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
                       >
-                        <div className="w-[52px] h-[52px] bg-[#181818] flex-shrink-0 overflow-hidden">
+                        <div className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] bg-[#181818] flex-shrink-0 overflow-hidden shadow-md">
                           {t.thumbnail ? (
                             <img src={t.thumbnail} alt="" className="w-full h-full object-cover" loading="lazy" />
                           ) : (
                             <Music2 className="w-5 h-5 m-4 text-[#b3b3b3]" />
                           )}
                         </div>
-                        <span className="flex-1 text-right font-bold text-[13px] text-white line-clamp-2 pr-0.5 pl-1 leading-tight">
+                        <span dir="auto" className="flex-1 text-right font-bold text-[13px] sm:text-[14px] text-white line-clamp-2 pr-0.5 pl-2 leading-tight">
                           {t.title}
                         </span>
                         <button
-                          className="hidden sm:flex w-8 h-8 rounded-full bg-spotify-green text-black items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2 flex-shrink-0"
+                          className="hidden sm:flex w-10 h-10 rounded-full bg-spotify-green hover:bg-[#3be477] text-black items-center justify-center shadow-[0_8px_16px_rgba(0,0,0,0.45)] opacity-0 group-hover:opacity-100 transition-all hover:scale-105 ml-2.5 flex-shrink-0"
                           title="נגן"
                         >
                           <Play className="w-4 h-4 fill-black text-black translate-x-0.5" />
@@ -1611,12 +1677,13 @@ export default function App() {
                   {playlists.length + recentTracks.length < 7 && (
                     <div
                       onClick={() => setIsImportModalOpen(true)}
-                      className="flex items-center gap-2.5 h-[52px] bg-[#282828]/90 hover:bg-[#3e3e3e] active:bg-[#3e3e3e] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
+                      onMouseEnter={() => setHomeAmbientHue('from-[#14532d]/60 via-[#052e16]/30')}
+                      className="flex items-center gap-3 h-[56px] sm:h-[64px] bg-white/[0.08] hover:bg-white/[0.18] active:bg-white/[0.22] rounded-[4px] overflow-hidden cursor-pointer transition-colors group"
                     >
-                      <div className="w-[52px] h-[52px] bg-[#202020] flex items-center justify-center flex-shrink-0 text-spotify-green">
+                      <div className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] bg-[#1f1f1f] flex items-center justify-center flex-shrink-0 text-spotify-green">
                         <PlusCircle className="w-6 h-6" />
                       </div>
-                      <span className="flex-1 text-right font-bold text-[13px] text-white line-clamp-2 pr-0.5 pl-2 leading-tight">
+                      <span className="flex-1 text-right font-bold text-[13px] sm:text-[14px] text-white line-clamp-2 pr-0.5 pl-2 leading-tight">
                         ייבוא מספוטיפיי
                       </span>
                     </div>
@@ -1737,17 +1804,17 @@ export default function App() {
                               ) : (
                                 <Music2 className="w-10 h-10 m-auto text-[#b3b3b3]" />
                               )}
-                              <div className=" absolute top-2 left-2 flex items-center gap-1">
+                              <div className="absolute top-2 left-2 flex items-center gap-1">
                                 <button
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     handleDownloadTrack(track);
                                   }}
                                   title={isSavedOffline ? 'שמור אופליין ✓' : 'הורד להאזנה אופליין'}
-                                  className={`w-7 h-7 rounded-full bg-black/65 backdrop-blur-sm flex items-center justify-center transition-opacity ${
+                                  className={`w-7 h-7 rounded-full bg-black/70 backdrop-blur-sm flex items-center justify-center transition-opacity ${
                                     isSavedOffline || isSavingOffline
                                       ? 'opacity-100'
-                                      : 'opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                                      : 'opacity-0 group-hover:opacity-100'
                                   }`}
                                 >
                                   {isSavingOffline ? (
@@ -1764,7 +1831,7 @@ export default function App() {
                                     handleOpenAddToPlaylist(track);
                                   }}
                                   title="הוסף לפלייליסט או צור פלייליסט"
-                                  className="w-7 h-7 rounded-full bg-black/65 backdrop-blur-sm flex items-center justify-center text-white hover:text-spotify-green opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                                  className="w-7 h-7 rounded-full bg-black/70 backdrop-blur-sm flex items-center justify-center text-white hover:text-spotify-green opacity-0 group-hover:opacity-100 transition-opacity"
                                 >
                                   <ListPlus className="w-3.5 h-3.5" />
                                 </button>
@@ -1848,10 +1915,10 @@ export default function App() {
                                       handleDownloadTrack(track);
                                     }}
                                     title={isSavedOffline ? 'שמור אופליין ✓' : 'הורד להאזנה אופליין'}
-                                    className={`w-7 h-7 rounded-full bg-black/65 backdrop-blur-sm flex items-center justify-center transition-opacity ${
+                                    className={`w-7 h-7 rounded-full bg-black/70 backdrop-blur-sm flex items-center justify-center transition-opacity ${
                                       isSavedOffline || isSavingOffline
                                         ? 'opacity-100'
-                                        : 'opacity-85 sm:opacity-0 sm:group-hover:opacity-100'
+                                        : 'opacity-0 group-hover:opacity-100'
                                     }`}
                                   >
                                     {isSavingOffline ? (
@@ -1868,7 +1935,7 @@ export default function App() {
                                       handleOpenAddToPlaylist(track);
                                     }}
                                     title="הוסף לפלייליסט או צור פלייליסט"
-                                    className="w-7 h-7 rounded-full bg-black/65 backdrop-blur-sm flex items-center justify-center text-white hover:text-spotify-green opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity"
+                                    className="w-7 h-7 rounded-full bg-black/70 backdrop-blur-sm flex items-center justify-center text-white hover:text-spotify-green opacity-0 group-hover:opacity-100 transition-opacity"
                                   >
                                     <ListPlus className="w-3.5 h-3.5" />
                                   </button>
@@ -2554,10 +2621,10 @@ export default function App() {
               </button>
             </div>
 
-            {/* Large Square Track Cover */}
+            {/* Large Square Track Cover (flex-shrink-0 preserves exact 1:1 Spotify square art!) */}
             <div
               onClick={() => setIsFullscreenPlayerOpen(true)}
-              className="aspect-square w-full rounded-[8px] overflow-hidden bg-[#282828] shadow-xl cursor-pointer"
+              className="aspect-square w-full flex-shrink-0 rounded-[8px] overflow-hidden bg-[#282828] shadow-[0_12px_32px_rgba(0,0,0,0.6)] cursor-pointer"
             >
               {player.currentTrack.thumbnail ? (
                 <img src={player.currentTrack.thumbnail} alt="" className="w-full h-full object-cover" />
@@ -2695,6 +2762,7 @@ export default function App() {
             onOpenAddToPlaylist={handleOpenAddToPlaylist}
             onOpenLyrics={() => setIsLyricsOpen(true)}
             onOpenFullscreen={() => setIsFullscreenPlayerOpen(true)}
+            onOpenMiniPlayer={handleToggleMiniPlayer}
             onOpenQueue={() => setIsQueueOpen(true)}
             showNowPlayingPanel={showNowPlayingPanel}
             onToggleNowPlayingPanel={() => setShowNowPlayingPanel(prev => !prev)}

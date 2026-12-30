@@ -14,6 +14,7 @@ import {
   Heart,
   Mic2,
   Maximize2,
+  PictureInPicture2,
   Music,
   Loader2,
   Check,
@@ -124,6 +125,7 @@ export const PlayerBar = React.memo(function PlayerBar({
   onOpenAddToPlaylist,
   onOpenLyrics,
   onOpenFullscreen,
+  onOpenMiniPlayer,
   onOpenQueue,
   showNowPlayingPanel = true,
   onToggleNowPlayingPanel
@@ -396,8 +398,8 @@ export const PlayerBar = React.memo(function PlayerBar({
           />
         </div>
 
-        {/* Left side (RTL): Lyrics, Now Playing Panel Toggle, Volume & Fullscreen (LTR) */}
-        <div className="flex items-center justify-end gap-3 w-[30%]" dir="ltr">
+        {/* Left side (RTL): Lyrics, Now Playing Panel Toggle, Volume, Mini-Player & Fullscreen (LTR) */}
+        <div className="flex items-center justify-end gap-2.5 w-[30%]" dir="ltr">
           <button
             onClick={onOpenFullscreen}
             title="מסך מלא"
@@ -405,6 +407,16 @@ export const PlayerBar = React.memo(function PlayerBar({
           >
             <Maximize2 className="w-4 h-4" />
           </button>
+
+          {onOpenMiniPlayer && (
+            <button
+              onClick={onOpenMiniPlayer}
+              title="מיני-נגן צף (להמשך האזנה גם כשיוצאים מהחלון)"
+              className="p-1.5 text-[#b3b3b3] hover:text-spotify-green transition-colors"
+            >
+              <PictureInPicture2 className="w-4 h-4" />
+            </button>
+          )}
 
           <div className="flex items-center gap-2 group">
             <button

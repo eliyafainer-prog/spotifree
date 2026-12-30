@@ -202,6 +202,7 @@ export function useAudioPlayer() {
       silentAudio.id = 'spotifree-silent-audio';
       silentAudio.src = '/silent.mp3';
       silentAudio.loop = true;
+      silentAudio.volume = 0.01;
       silentAudio.playsInline = true;
       silentAudio.setAttribute('playsinline', 'true');
       silentAudio.setAttribute('webkit-playsinline', 'true');
@@ -475,21 +476,57 @@ export function useAudioPlayer() {
       } catch (e) {}
     }
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && isPlaying) {
-        requestWakeLock();
+    const bgResumeTimers = [];
+    const clearBgTimers = () => {
+      while (bgResumeTimers.length) clearTimeout(bgResumeTimers.pop());
+    };
+
+    const keepPlayingInBackground = () => {
+      if (!isPlaying || userPausedRef.current) return;
+      if ('mediaSession' in navigator) {
+        try { navigator.mediaSession.playbackState = 'playing'; } catch (e) {}
       }
-      // When PWA moves to background, ensure audio keeps playing and isn't paused by browser throttling
-      if (document.hidden && isPlaying && !userPausedRef.current) {
+      if (activeEngineRef.current === 'audio') {
         if (audioRef.current && audioRef.current.paused) {
           audioRef.current.play().catch(() => {});
         }
+      } else if (activeEngineRef.current === 'yt' && ytPlayerRef.current) {
+        // Keep OS audio focus & lockscreen MediaSession alive via silent keepalive loop
+        silentAudioRef.current?.play().catch(() => {});
+        clearBgTimers();
+        // Counter mobile/desktop browser auto-pause when tab moves to background
+        for (const delay of [120, 420, 950]) {
+          bgResumeTimers.push(setTimeout(() => {
+            if (!userPausedRef.current && activeEngineRef.current === 'yt' && ytPlayerRef.current) {
+              try {
+                const st = ytPlayerRef.current.getPlayerState?.();
+                if (st !== 1 && st !== 3) {
+                  ytPlayerRef.current.playVideo();
+                }
+              } catch (e) {}
+            }
+          }, delay));
+        }
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && isPlaying) {
+        clearBgTimers();
+        requestWakeLock();
+      }
+      // When user exits app / switches tabs / locks screen, keep audio playing seamlessly!
+      if (document.hidden && isPlaying && !userPausedRef.current) {
+        keepPlayingInBackground();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('blur', keepPlayingInBackground);
 
     return () => {
+      clearBgTimers();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('blur', keepPlayingInBackground);
       if (wakeLockSentinel) {
         try {
           wakeLockSentinel.release();
@@ -593,9 +630,18 @@ export function useAudioPlayer() {
                   }
                 } else if (e.data === 2) { // PAUSED
                   if (!userPausedRef.current && activeEngineRef.current === 'yt') {
+                    // Counter browser background-tab auto-pause while preserving lockscreen audio focus
+                    silentAudioRef.current?.play().catch(() => {});
                     setTimeout(() => {
-                      if (!userPausedRef.current && activeEngineRef.current === 'yt') e.target.playVideo();
-                    }, 100);
+                      if (!userPausedRef.current && activeEngineRef.current === 'yt') {
+                        try { e.target.playVideo(); } catch (err) {}
+                      }
+                    }, 120);
+                    setTimeout(() => {
+                      if (!userPausedRef.current && activeEngineRef.current === 'yt' && e.target.getPlayerState?.() !== 1) {
+                        try { e.target.playVideo(); } catch (err) {}
+                      }
+                    }, 480);
                   } else {
                     setIsPlaying(false);
                     setIsLoading(false);
