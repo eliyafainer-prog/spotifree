@@ -145,3 +145,14 @@
 .animate-slideUp {
   animation: slideUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
+
+/* Skip offscreen layout & paint work for long shelves and track lists (60fps scroll) */
+.cv-shelf {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+.cv-track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}

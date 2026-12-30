@@ -5,12 +5,14 @@ import { updateNativePlayback, registerNativeMediaListener, isNativeApp } from '
  * Custom hook to bind HTML5 Audio to native MediaSession API
  * Supports headphone buttons (single click, double click, triple click),
  * lock-screen controls, smartwatch sync, and native Android Foreground Service.
+ * Uses subscribeCurrentTime/getCurrentTime so 4Hz playback ticks never trigger React re-renders.
  */
 export function useMediaSession({
   currentTrack,
   isPlaying,
   duration,
-  currentTime,
+  getCurrentTime,
+  subscribeCurrentTime,
   onPlay,
   onPause,
   onNext,
@@ -25,7 +27,7 @@ export function useMediaSession({
     onNext,
     onPrev,
     onSeek,
-    currentTime,
+    getCurrentTime,
     duration,
     isPlaying
   };
@@ -99,21 +101,40 @@ export function useMediaSession({
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
   }, [isPlaying]);
 
-  // Update position state for lock screen scrub bar
+  // Sync position state on track/play/duration change + throttled every 5s or on seek jump
   useEffect(() => {
     if (!('mediaSession' in navigator) || !('setPositionState' in navigator.mediaSession)) return;
-    if (typeof duration !== 'number' || duration <= 0 || isNaN(currentTime)) return;
+    if (typeof duration !== 'number' || duration <= 0) return;
 
-    try {
-      navigator.mediaSession.setPositionState({
-        duration: Math.max(duration, 0),
-        playbackRate: 1.0,
-        position: Math.min(Math.max(currentTime, 0), duration)
-      });
-    } catch (e) {
-      // Ignored for slight race conditions
-    }
-  }, [currentTime, duration]);
+    const pushPos = (pos) => {
+      if (typeof pos !== 'number' || isNaN(pos)) return;
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: Math.max(duration, 0),
+          playbackRate: isPlaying ? 1.0 : 0.0,
+          position: Math.min(Math.max(pos, 0), duration)
+        });
+      } catch (e) {}
+    };
+
+    let lastPushWall = Date.now();
+    let lastPos = getCurrentTime ? getCurrentTime() : 0;
+    pushPos(lastPos);
+
+    if (!subscribeCurrentTime) return;
+    return subscribeCurrentTime(() => {
+      const now = Date.now();
+      const pos = getCurrentTime ? getCurrentTime() : 0;
+      const elapsedSec = (now - lastPushWall) / 1000;
+      const expectedPos = isPlaying ? lastPos + elapsedSec : lastPos;
+      // Only sync when 5s elapsed or user seeked (>1.5s jump)
+      if (elapsedSec >= 5 || Math.abs(pos - expectedPos) > 1.5) {
+        lastPushWall = now;
+        lastPos = pos;
+        pushPos(pos);
+      }
+    });
+  }, [currentTrack, isPlaying, duration, getCurrentTime, subscribeCurrentTime]);
 
   // Register action handlers ONCE - never drop connection during playback
   useEffect(() => {
@@ -132,13 +153,13 @@ export function useMediaSession({
       }],
       ['seekforward', (details) => {
         const offset = details.seekOffset || 10;
-        const cur = handlersRef.current.currentTime || 0;
+        const cur = handlersRef.current.getCurrentTime?.() || 0;
         const dur = handlersRef.current.duration || 0;
         handlersRef.current.onSeek?.(Math.min(cur + offset, dur));
       }],
       ['seekbackward', (details) => {
         const offset = details.seekOffset || 10;
-        const cur = handlersRef.current.currentTime || 0;
+        const cur = handlersRef.current.getCurrentTime?.() || 0;
         const dur = handlersRef.current.duration || 0;
         handlersRef.current.onSeek?.(Math.max(cur - offset, 0));
       }]

@@ -1,11 +1,8 @@
 const axios = require('axios');
 const path = require('path');
 const fs = require('fs');
-const https = require('https');
 const { spawn } = require('child_process');
-
-// Persistent HTTP Keep-Alive Agent for 0ms TLS reuse across YouTube CDN sockets
-const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64 });
+const { sharedHttpsAgent: httpsAgent } = require('./httpAgent');
 
 // Ensure cache directory exists
 const CACHE_DIR = path.join(__dirname, '../../cache');
@@ -21,14 +18,14 @@ const urlCache = new Map();
 const inFlightRequests = new Map();
 let urlCacheDirty = false;
 
-function setBoundedCache(map, key, value) {
+function setBoundedCache(map, key, value, markDirty = true) {
   if (!key) return;
   if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
     const oldestKey = map.keys().next().value;
     map.delete(oldestKey);
   }
   map.set(key, value);
-  if (map === urlCache) urlCacheDirty = true;
+  if (map === urlCache && markDirty) urlCacheDirty = true;
 }
 
 function getSignedUrlExpirationMs(url) {
@@ -70,7 +67,7 @@ try {
     const now = Date.now();
     for (const [k, v] of Object.entries(data)) {
       if (v && v.expiresAt > now && isValidCachedStreamUrl(v.url)) {
-        setBoundedCache(urlCache, k, v);
+        setBoundedCache(urlCache, k, v, false);
       }
     }
   }
@@ -235,6 +232,7 @@ const VISIONOS_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/
 
 let cachedYtVisitorId = null;
 let cachedYtVisitorExp = 0;
+let cachedYtVisitorFetchedAt = 0;
 let visitorIdInFlight = null;
 
 async function getYoutubeVisitorId(forceRefresh = false) {
@@ -246,36 +244,39 @@ async function getYoutubeVisitorId(forceRefresh = false) {
   }
 
   visitorIdInFlight = (async () => {
-    try {
-      const r = await axios.get('https://www.youtube.com/sw.js_data', {
-        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-        timeout: 4000,
-        httpsAgent
-      });
-      const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
-      const m = raw.match(/Cgt[a-zA-Z0-9_-]+|Cg[a-zA-Z0-9_%-]+/);
-      if (m && m[0]) {
-        cachedYtVisitorId = m[0];
-        cachedYtVisitorExp = Date.now() + 25 * 60 * 1000;
-        return cachedYtVisitorId;
-      }
-    } catch (e) {}
-
-    // Secondary fallback: official InnerTube visitor_id endpoint
+    // Primary: lightweight ~150B official InnerTube visitor_id endpoint (1000x lighter than sw.js_data!)
     try {
       const r2 = await axios.post(
         'https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false',
         { context: { client: { clientName: 'WEB', clientVersion: '2.20240101.00.00', hl: 'en' } } },
         {
           headers: { 'Content-Type': 'application/json', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
-          timeout: 3500,
+          timeout: 3000,
           httpsAgent
         }
       );
       const v = r2.data?.responseContext?.visitorData;
       if (v) {
         cachedYtVisitorId = v;
-        cachedYtVisitorExp = Date.now() + 25 * 60 * 1000;
+        cachedYtVisitorFetchedAt = Date.now();
+        cachedYtVisitorExp = cachedYtVisitorFetchedAt + 25 * 60 * 1000;
+        return cachedYtVisitorId;
+      }
+    } catch (e) {}
+
+    // Fallback: sw.js_data (~120KB)
+    try {
+      const r = await axios.get('https://www.youtube.com/sw.js_data', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+        timeout: 3500,
+        httpsAgent
+      });
+      const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+      const m = raw.match(/Cgt[a-zA-Z0-9_-]+|Cg[a-zA-Z0-9_%-]+/);
+      if (m && m[0]) {
+        cachedYtVisitorId = m[0];
+        cachedYtVisitorFetchedAt = Date.now();
+        cachedYtVisitorExp = cachedYtVisitorFetchedAt + 25 * 60 * 1000;
         return cachedYtVisitorId;
       }
     } catch (e) {}
@@ -341,13 +342,15 @@ async function extractYoutubeDirectVisionOs(videoId, meta = {}, _isRetry = false
     );
 
     const status = res.data?.playabilityStatus?.status;
-    if (status === 'LOGIN_REQUIRED' && !_isRetry) {
-      // Stale or missing VisitorId triggered bot gate: refresh VisitorId once and retry
-      cachedYtVisitorId = null;
-      cachedYtVisitorExp = 0;
-      return await extractYoutubeDirectVisionOs(videoId, meta, true);
-    }
     if (status === 'LOGIN_REQUIRED') {
+      // On cloud datacenters with a freshly pre-warmed VisitorId (<5m), LOGIN_REQUIRED is an IP bot-gate;
+      // fail fast immediately instead of wasting 500-900ms on a doomed VisitorId refresh + retry!
+      const isFreshCloudVisitor = IS_CLOUD_DATACENTER && visitorId && (Date.now() - cachedYtVisitorFetchedAt < 5 * 60 * 1000);
+      if (!_isRetry && !isFreshCloudVisitor) {
+        cachedYtVisitorId = null;
+        cachedYtVisitorExp = 0;
+        return await extractYoutubeDirectVisionOs(videoId, meta, true);
+      }
       if (meta && typeof meta === 'object') meta._visionOsBotGated = true;
       return null;
     }
@@ -378,13 +381,17 @@ async function extractYoutubeDirectVisionOs(videoId, meta = {}, _isRetry = false
 async function fetchFromInvidious(videoId, meta = {}) {
   if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
 
-  const directYt = await extractYoutubeDirectVisionOs(videoId, meta);
-  if (directYt) return directYt;
+  if (!meta?._skipVisionOs) {
+    const directYt = await extractYoutubeDirectVisionOs(videoId, meta);
+    if (directYt) return directYt;
+  }
 
+  const controller = new AbortController();
   const promises = INVIDIOUS_INSTANCES.map(inst =>
     axios.get(`${inst}/api/v1/videos/${videoId}`, {
       timeout: 3500,
       httpsAgent,
+      signal: controller.signal,
       headers: {
         'Accept': 'application/json',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
@@ -402,7 +409,9 @@ async function fetchFromInvidious(videoId, meta = {}) {
   );
 
   try {
-    return await Promise.any(promises);
+    const url = await Promise.any(promises);
+    controller.abort();
+    return url;
   } catch (e) {
     return null;
   }
@@ -535,6 +544,10 @@ async function getAudioStreamUrl(videoId, fallbackQuery = null, isPriority = tru
             if (cand.id && cand.id !== videoId && /^[a-zA-Z0-9_-]{11}$/.test(cand.id)) {
               tried++;
               streamUrl = await extractYoutubeDirectVisionOs(cand.id, effectiveMeta);
+              if (!streamUrl && effectiveMeta._visionOsBotGated && IS_CLOUD_DATACENTER && !hasCookieFile) {
+                cloudBotGateUntil = Date.now() + 10 * 60 * 1000;
+                break;
+              }
               if (!streamUrl && !(effectiveMeta._visionOsBotGated && !hasCookieFile)) {
                 streamUrl = await extractYoutubeYtDlp(cand.id);
               }
@@ -700,10 +713,14 @@ function normalizeGoogleVideoRange(targetUrl = '', rangeHeader = null, chunkSize
     }
   }
 
+  // Faster first-frame startup: initial bytes=0- probe only fetches 512KB (contains MP4 moov + opening audio)
+  // while subsequent sequential chunks fetch 1.5MB for smooth streaming without wasted egress on skip/seek!
+  const effectiveChunk = (start === 0 && end === null) ? Math.min(chunkSize, 524288) : chunkSize;
+
   if (end === null || isNaN(end) || end < start) {
-    end = start + chunkSize - 1;
-  } else if (end - start + 1 > chunkSize * 2) {
-    end = start + chunkSize - 1;
+    end = start + effectiveChunk - 1;
+  } else if (end - start + 1 > effectiveChunk * 2) {
+    end = start + effectiveChunk - 1;
   }
 
   if (totalBytes > 0 && end >= totalBytes) {

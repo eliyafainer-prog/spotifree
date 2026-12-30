@@ -1,8 +1,18 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import { getPlayableAudioUrl, prefetchNextTracks, resolveTrack, getCachedTrackResolution, searchTracks, sniffAudioBlobMime } from '../services/api';
 import { addRecentTrack, updateTrackInPlaylists, isSameTrack, getLastPlaybackState, saveLastPlaybackState } from '../services/storage';
 import { getOfflineTrack, revokeOfflineObjectUrl, deleteOfflineTrack, isOfflineTrackCachedSync, saveTrackOffline } from '../services/offlineStorage';
 import { updateNativePlayback } from '../services/nativeAudio';
+
+/**
+ * Subscribe a leaf UI component (scrubber, progress bar, lyrics) to 4Hz playback time ticks
+ * without re-rendering App.jsx or any sibling views!
+ */
+export function usePlaybackTime(subscribe, getSnapshot) {
+  const noopSub = useCallback(() => () => {}, []);
+  const zeroSnap = useCallback(() => 0, []);
+  return useSyncExternalStore(subscribe || noopSub, getSnapshot || zeroSnap, getSnapshot || zeroSnap);
+}
 
 // Fisher-Yates shuffle helper: produces a non-repeating permutation of indices
 function generateShuffledDeck(length, startingIndex = -1) {
@@ -47,7 +57,24 @@ export function useAudioPlayer() {
   const [isLoading, setIsLoading] = useState(false);
   const [playbackError, setPlaybackError] = useState(null);
   const clearPlaybackError = useCallback(() => setPlaybackError(null), []);
-  const [currentTime, setCurrentTime] = useState(0);
+
+  // External ref-backed time store: eliminates 4x/sec full App tree re-renders during playback!
+  const currentTimeRef = useRef(0);
+  const timeListenersRef = useRef(new Set());
+  const subscribeCurrentTime = useCallback((listener) => {
+    timeListenersRef.current.add(listener);
+    return () => timeListenersRef.current.delete(listener);
+  }, []);
+  const getCurrentTime = useCallback(() => currentTimeRef.current, []);
+  const setCurrentTime = useCallback((sec) => {
+    const val = Number.isFinite(sec) && sec >= 0 ? sec : 0;
+    if (val !== 0 && Math.abs(val - currentTimeRef.current) < 0.05) return;
+    currentTimeRef.current = val;
+    timeListenersRef.current.forEach((fn) => {
+      try { fn(); } catch (e) {}
+    });
+  }, []);
+
   const [duration, setDuration] = useState(() => savedPlayback?.currentTrack?.durationSeconds || 0);
   const [volume, setVolumeState] = useState(() => {
     try {
@@ -109,12 +136,16 @@ export function useAudioPlayer() {
   const currentTrackRef = useRef(currentTrack);
   const shuffleModeRef = useRef(shuffleMode);
   const repeatModeRef = useRef(repeatMode);
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
 
   useEffect(() => { queueRef.current = queue; }, [queue]);
   useEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
   useEffect(() => { shuffleModeRef.current = shuffleMode; }, [shuffleMode]);
   useEffect(() => { repeatModeRef.current = repeatMode; }, [repeatMode]);
+  useEffect(() => { volumeRef.current = volume; }, [volume]);
+  useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
 
   // Persist playback state to localStorage
   useEffect(() => {
@@ -161,13 +192,29 @@ export function useAudioPlayer() {
     }
     silentAudioRef.current = silentAudio;
 
-    // Preload YouTube IFrame API quietly in background so instant failover has 0ms script load delay
-    if (typeof document !== 'undefined' && !document.getElementById('yt-iframe-api-script') && !(window.YT && window.YT.Player)) {
-      const tag = document.createElement('script');
-      tag.id = 'yt-iframe-api-script';
-      tag.src = 'https://www.youtube.com/iframe_api';
-      tag.async = true;
-      document.body.appendChild(tag);
+    // Defer YouTube IFrame API preload until after First Contentful Paint / browser idle
+    // (never blocks initial Home render; skips when offline; pre-warms faster on returning cloud sessions)
+    let ytIdleHandle = null;
+    let ytTimeoutHandle = null;
+    const isCloudOrigin = typeof window !== 'undefined' && /\.onrender\.com$/i.test(window.location.hostname || '');
+    const injectYtApi = () => {
+      if (typeof document === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+      if (!document.getElementById('yt-iframe-api-script') && !(window.YT && window.YT.Player)) {
+        const tag = document.createElement('script');
+        tag.id = 'yt-iframe-api-script';
+        tag.src = 'https://www.youtube.com/iframe_api';
+        tag.async = true;
+        document.body.appendChild(tag);
+      }
+    };
+    if (typeof window !== 'undefined' && (typeof navigator === 'undefined' || navigator.onLine)) {
+      if (serverPipeBotGatedUntilRef.current > Date.now() || isCloudOrigin) {
+        ytTimeoutHandle = setTimeout(injectYtApi, 600);
+      } else if (typeof window.requestIdleCallback === 'function') {
+        ytIdleHandle = window.requestIdleCallback(injectYtApi, { timeout: 2000 });
+      } else {
+        ytTimeoutHandle = setTimeout(injectYtApi, 1500);
+      }
     }
 
     const handleTimeUpdate = () => {
@@ -314,6 +361,10 @@ export function useAudioPlayer() {
     audio.addEventListener('error', handleError);
 
     return () => {
+      if (ytIdleHandle && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(ytIdleHandle);
+      }
+      if (ytTimeoutHandle) clearTimeout(ytTimeoutHandle);
       if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
       if (activeBlobUrlRef.current) {
         revokeOfflineObjectUrl(activeBlobUrlRef.current);
@@ -450,7 +501,21 @@ export function useAudioPlayer() {
           tag.async = true;
           document.body.appendChild(tag);
         }
-        setTimeout(startPlayer, 150);
+        // Hook official onYouTubeIframeAPIReady callback for 0ms reaction instead of waiting for poll tick
+        const prevReady = window.onYouTubeIframeAPIReady;
+        let started = false;
+        const triggerOnce = () => {
+          if (started) return;
+          if (window.YT && window.YT.Player) {
+            started = true;
+            startPlayer();
+          }
+        };
+        window.onYouTubeIframeAPIReady = () => {
+          try { if (typeof prevReady === 'function') prevReady(); } catch (e) {}
+          triggerOnce();
+        };
+        setTimeout(() => { if (!started) startPlayer(); }, 250);
         return;
       }
 
@@ -472,7 +537,7 @@ export function useAudioPlayer() {
               onReady: (e) => {
                 try {
                   if (typeof e.target.unMute === 'function') e.target.unMute();
-                  e.target.setVolume(isMuted ? 0 : volume * 100);
+                  e.target.setVolume(isMutedRef.current ? 0 : volumeRef.current * 100);
                 } catch (err) {}
                 onReadyCallback(e.target);
               },
@@ -552,7 +617,7 @@ export function useAudioPlayer() {
     };
 
     startPlayer();
-  }, [volume, isMuted]);
+  }, []);
 
   /**
    * Play track using client-side YouTube Player API (runs from user's own IP, 100% immune to cloud bot gates)
@@ -603,7 +668,7 @@ export function useAudioPlayer() {
       if (playSessionIdRef.current !== activeSession || userPausedRef.current) return;
       try {
         if (typeof player.unMute === 'function') player.unMute();
-        player.setVolume(isMuted ? 0 : volume * 100);
+        player.setVolume(isMutedRef.current ? 0 : volumeRef.current * 100);
         player.loadVideoById({
           videoId,
           startSeconds: 0,
@@ -616,7 +681,7 @@ export function useAudioPlayer() {
         setIsLoading(false);
       }
     });
-  }, [volume, isMuted, ensureYTPlayer, revokeActiveBlobUrl]);
+  }, [ensureYTPlayer, revokeActiveBlobUrl, setCurrentTime]);
 
   playViaYouTubePlayerRef.current = playViaYouTubePlayer;
 
@@ -687,7 +752,7 @@ export function useAudioPlayer() {
       if (audio.src !== streamUrl || audio.error) {
         audio.src = streamUrl;
       }
-      audio.volume = isMuted ? 0 : (Number.isFinite(volume) ? volume : 0.8);
+      audio.volume = isMutedRef.current ? 0 : (Number.isFinite(volumeRef.current) ? volumeRef.current : 0.8);
 
       if (fallbackTimerRef.current) clearTimeout(fallbackTimerRef.current);
 
@@ -748,7 +813,7 @@ export function useAudioPlayer() {
       console.warn('Native audio exception:', err);
       setIsLoading(false);
     }
-  }, [volume, isMuted]);
+  }, [markServerBotGated, revokeActiveBlobUrl]);
 
   /**
    * Proactively resolve & prefetch upcoming tracks for zero-latency instant playback
@@ -1168,7 +1233,7 @@ export function useAudioPlayer() {
    * Previous track handler (navigates backward in played history)
    */
   const prevTrack = useCallback(() => {
-    if (currentTime > 3) {
+    if (currentTimeRef.current > 3) {
       if (activeEngineRef.current === 'yt' && ytPlayerRef.current) {
         try { ytPlayerRef.current.seekTo(0, true); } catch (e) {}
       } else if (audioRef.current) {
@@ -1206,7 +1271,7 @@ export function useAudioPlayer() {
     setQueueIndex(prevIdx);
     queueIndexRef.current = prevIdx;
     playTrack(q[prevIdx]);
-  }, [playTrack, currentTime]);
+  }, [playTrack, setCurrentTime]);
 
   /**
    * Seek to timestamp in seconds
@@ -1345,7 +1410,8 @@ export function useAudioPlayer() {
     currentTrack,
     isPlaying,
     isLoading,
-    currentTime,
+    subscribeCurrentTime,
+    getCurrentTime,
     duration,
     volume,
     isMuted,

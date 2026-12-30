@@ -44,6 +44,7 @@ export function OfflineView({
   onPlayTrack,
   onTogglePlay,
   likedSongs = [],
+  isTrackLiked = null,
   onToggleLike,
   onTrackDeleted,
   shuffleMode = 'off',
@@ -633,7 +634,7 @@ export function OfflineView({
               isPlaying={isPlaying}
               isLoading={isLoading}
               onPlay={(t) => onPlayTrack(t, processedTracks, idx)}
-              isLiked={likedSongs.some(s => isSameTrack(s, track))}
+              isLiked={isTrackLiked ? isTrackLiked(track) : likedSongs.some(s => isSameTrack(s, track))}
               onToggleLike={onToggleLike}
               isDownloaded={true}
               onExportTrack={handleExportTrack}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
+import { usePlaybackTime } from '../hooks/useAudioPlayer';
 import {
   X,
   Mic2,
@@ -15,7 +16,8 @@ import {
 
 export function SyncedLyrics({
   lyricsData,
-  currentTime = 0,
+  subscribeCurrentTime,
+  getCurrentTime,
   duration = 0,
   isPlaying = false,
   isLoading = false,
@@ -31,6 +33,7 @@ export function SyncedLyrics({
   onClose,
   currentTrack
 }) {
+  const currentTime = usePlaybackTime(subscribeCurrentTime, getCurrentTime);
   const activeLineRef = useRef(null);
   const containerRef = useRef(null);
   const [userScrolled, setUserScrolled] = useState(false);
@@ -124,7 +127,7 @@ export function SyncedLyrics({
           <img
             src={currentTrack.thumbnail}
             alt=""
-            className="w-full h-full object-cover blur-[75px] opacity-45 scale-125 saturate-150 transform transition-all duration-1000"
+            className="w-full h-full object-cover blur-[75px] opacity-45 scale-125 saturate-150 transform-gpu transition-all duration-1000"
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-black/60 to-black/85" />
         </div>
@@ -241,8 +244,8 @@ export function SyncedLyrics({
           <div className="flex-1 relative flex items-center group h-4">
             <div className="w-full h-1 bg-white/20 rounded-full overflow-hidden group-hover:h-1.5 transition-all">
               <div
-                className="h-full bg-spotify-green group-hover:bg-spotify-green-hover transition-all"
-                style={{ width: `${progressPercent}%` }}
+                className="w-full h-full bg-spotify-green group-hover:bg-spotify-green-hover will-change-transform origin-left"
+                style={{ transform: `scaleX(${progressPercent / 100})` }}
               />
             </div>
             <input

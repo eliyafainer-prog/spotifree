@@ -1,7 +1,5 @@
 const axios = require('axios');
-const https = require('https');
-
-const lyricsHttpsAgent = new https.Agent({ keepAlive: true, maxSockets: 16 });
+const { sharedHttpsAgent: lyricsHttpsAgent } = require('./httpAgent');
 
 // Fast in-memory cache for fetched lyrics + negative misses (prevents redundant 9-call waterfalls!)
 const lyricsCache = new Map();
@@ -174,18 +172,22 @@ function formatLyricsResponse(record, source = 'lrclib') {
 }
 
 /**
- * Fallback providers for plain lyrics (lyrics.ovh / lyrist)
+ * Fallback providers for plain lyrics (lyrics.ovh / lyrist) with AbortController + Hebrew skip
  */
 async function fetchFallbackPlainLyrics(candidates) {
   const cand = candidates[0];
   if (!cand || !cand.track) return null;
 
+  const controller = new AbortController();
+  const isHebrew = /[\u0590-\u05FF]/.test(cand.track);
   const attempts = [];
-  if (cand.artist) {
+
+  // lyrics.ovh has virtually no Hebrew catalog and frequently stalls to timeout
+  if (cand.artist && !isHebrew) {
     attempts.push(
       axios.get(
         `https://api.lyrics.ovh/v1/${encodeURIComponent(cand.artist)}/${encodeURIComponent(cand.track)}`,
-        { timeout: 1400, httpsAgent: lyricsHttpsAgent }
+        { timeout: 1400, httpsAgent: lyricsHttpsAgent, signal: controller.signal }
       ).then(ovhRes => {
         if (ovhRes.data && ovhRes.data.lyrics && ovhRes.data.lyrics.trim().length > 20) {
           const cleanedPlain = ovhRes.data.lyrics
@@ -204,7 +206,7 @@ async function fetchFallbackPlainLyrics(candidates) {
   attempts.push(
     axios.get(
       `https://lyrist.vercel.app/api/${encodeURIComponent(cand.track)}/${encodeURIComponent(cand.artist || '')}`,
-      { timeout: 1400, httpsAgent: lyricsHttpsAgent }
+      { timeout: 1400, httpsAgent: lyricsHttpsAgent, signal: controller.signal }
     ).then(lyristRes => {
       if (lyristRes.data && lyristRes.data.lyrics && lyristRes.data.lyrics.trim().length > 20) {
         return formatLyricsResponse(
@@ -217,20 +219,27 @@ async function fetchFallbackPlainLyrics(candidates) {
   );
 
   try {
-    return await Promise.any(attempts);
+    const res = await Promise.any(attempts);
+    controller.abort();
+    return res;
   } catch (e) {
     return null;
   }
 }
 
 /**
- * Fetch synced or plain lyrics from LRCLIB (+ parallel fallback + negative cache)
+ * Fetch synced or plain lyrics from LRCLIB (parallel /api/get + /api/search with AbortController + LRU)
  */
 async function getLyrics(trackName, artistName, durationSeconds = null) {
-  const cacheKey = `${(trackName || '').toLowerCase().trim()}__${(artistName || '').toLowerCase().trim()}`;
+  const normTrack = cleanText(trackName || '').toLowerCase() || (trackName || '').toLowerCase().trim();
+  const normArtist = cleanText(artistName || '').toLowerCase() || (artistName || '').toLowerCase().trim();
+  const cacheKey = `${normTrack}__${normArtist}`;
   const cachedEntry = lyricsCache.get(cacheKey);
   if (cachedEntry) {
     if (!cachedEntry._expiresAt || cachedEntry._expiresAt > Date.now()) {
+      // Promote to most-recently-used
+      lyricsCache.delete(cacheKey);
+      lyricsCache.set(cacheKey, cachedEntry);
       return cachedEntry.data;
     }
     lyricsCache.delete(cacheKey);
@@ -253,82 +262,83 @@ async function getLyrics(trackName, artistName, durationSeconds = null) {
 
   const job = (async () => {
     const candidates = getSearchCandidates(trackName, artistName).slice(0, 2);
-
-    // STEP 1: Parallel direct /api/get lookup across top 2 candidates (~120ms)
-    try {
-      const exactResult = await Promise.any(
-        candidates.filter(c => c.track).map(cand =>
-          axios.get('https://lrclib.net/api/get', {
-            params: { track_name: cand.track, artist_name: cand.artist },
-            headers: LRCLIB_HEADERS,
-            httpsAgent: lyricsHttpsAgent,
-            timeout: 2000
-          }).then(res => {
-            if (res.data && (res.data.syncedLyrics || res.data.plainLyrics)) {
-              return formatLyricsResponse(res.data, 'lrclib');
-            }
-            throw new Error('no lyrics');
-          })
-        )
-      );
-      if (exactResult) {
-        saveCache(exactResult, false);
-        return exactResult;
-      }
-    } catch (e) {}
-
-    // STEP 2: Single fast LRCLIB search lookup on best candidate
     const primaryCand = candidates[0];
+
+    // STEP 1: Fire direct /api/get AND /api/search in parallel (cuts waterfall latency in half!)
     if (primaryCand?.track) {
-      try {
-        const searchRes = await axios.get('https://lrclib.net/api/search', {
-          params: { q: primaryCand.track },
-          headers: LRCLIB_HEADERS,
-          httpsAgent: lyricsHttpsAgent,
-          timeout: 2000
-        });
-
-        const results = Array.isArray(searchRes.data) ? searchRes.data : [];
-        if (results.length > 0) {
-          const scored = results
-            .filter(r => r.syncedLyrics || r.plainLyrics)
-            .map(r => {
-              let score = 0;
-              if (r.syncedLyrics) score += 100;
-              if (r.plainLyrics) score += 25;
-
-              const rTrackLower = (r.trackName || '').toLowerCase();
-              const candTrackLower = primaryCand.track.toLowerCase();
-              if (rTrackLower === candTrackLower) score += 40;
-              else if (rTrackLower.includes(candTrackLower) || candTrackLower.includes(rTrackLower)) score += 20;
-
-              const rArtistLower = (r.artistName || '').toLowerCase();
-              const candArtistLower = (primaryCand.artist || '').toLowerCase();
-              if (candArtistLower && rArtistLower) {
-                if (rArtistLower === candArtistLower) score += 50;
-                else if (rArtistLower.includes(candArtistLower) || candArtistLower.includes(rArtistLower)) score += 30;
-              }
-
-              if (durationSeconds && r.duration) {
-                const diff = Math.abs(r.duration - durationSeconds);
-                if (diff <= 5) score += 30;
-                else if (diff <= 15) score += 15;
-              }
-
-              return { record: r, score };
-            })
-            .sort((a, b) => b.score - a.score);
-
-          if (scored.length > 0 && scored[0].score >= 40) {
-            const formatted = formatLyricsResponse(scored[0].record, 'lrclib');
-            saveCache(formatted, false);
-            return formatted;
-          }
+      const controller = new AbortController();
+      const getPromise = axios.get('https://lrclib.net/api/get', {
+        params: { track_name: primaryCand.track, artist_name: primaryCand.artist },
+        headers: LRCLIB_HEADERS,
+        httpsAgent: lyricsHttpsAgent,
+        signal: controller.signal,
+        timeout: 1800
+      }).then(res => {
+        if (res.data && (res.data.syncedLyrics || res.data.plainLyrics)) {
+          return formatLyricsResponse(res.data, 'lrclib');
         }
-      } catch (err) {}
+        return null;
+      }).catch(() => null);
+
+      const searchPromise = axios.get('https://lrclib.net/api/search', {
+        params: { q: primaryCand.track },
+        headers: LRCLIB_HEADERS,
+        httpsAgent: lyricsHttpsAgent,
+        signal: controller.signal,
+        timeout: 1800
+      }).then(searchRes => {
+        const results = Array.isArray(searchRes.data) ? searchRes.data : [];
+        if (results.length === 0) return null;
+        const candTrackLower = primaryCand.track.toLowerCase();
+        const candArtistLower = (primaryCand.artist || '').toLowerCase();
+        const scored = results
+          .filter(r => r.syncedLyrics || r.plainLyrics)
+          .map(r => {
+            let score = 0;
+            if (r.syncedLyrics) score += 100;
+            if (r.plainLyrics) score += 25;
+            const rTrackLower = (r.trackName || '').toLowerCase();
+            if (rTrackLower === candTrackLower) score += 40;
+            else if (rTrackLower.includes(candTrackLower) || candTrackLower.includes(rTrackLower)) score += 20;
+            const rArtistLower = (r.artistName || '').toLowerCase();
+            if (candArtistLower && rArtistLower) {
+              if (rArtistLower === candArtistLower) score += 50;
+              else if (rArtistLower.includes(candArtistLower) || candArtistLower.includes(rArtistLower)) score += 30;
+            }
+            if (durationSeconds && r.duration) {
+              const diff = Math.abs(r.duration - durationSeconds);
+              if (diff <= 5) score += 30;
+              else if (diff <= 15) score += 15;
+            }
+            return { record: r, score };
+          })
+          .sort((a, b) => b.score - a.score);
+        if (scored.length > 0 && scored[0].score >= 40) {
+          return formatLyricsResponse(scored[0].record, 'lrclib');
+        }
+        return null;
+      }).catch(() => null);
+
+      // Prefer synced result immediately; abort losing request once we have synced lyrics
+      const directRes = await getPromise;
+      if (directRes?.hasSynced) {
+        controller.abort();
+        saveCache(directRes, false);
+        return directRes;
+      }
+      const searchRes = await searchPromise;
+      if (searchRes?.hasSynced) {
+        saveCache(searchRes, false);
+        return searchRes;
+      }
+      const bestPlain = directRes || searchRes;
+      if (bestPlain) {
+        saveCache(bestPlain, false);
+        return bestPlain;
+      }
     }
 
-    // STEP 3: Parallel fallback plain lyrics providers (1.4s max)
+    // STEP 2: Parallel fallback plain lyrics providers (1.4s max)
     try {
       const fallbackResult = await fetchFallbackPlainLyrics(candidates);
       if (fallbackResult) {

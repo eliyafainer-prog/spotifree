@@ -1,7 +1,12 @@
 const axios = require('axios');
 const { spawn } = require('child_process');
-const yts = require('yt-search');
 const { cleanTitle, searchTracks } = require('./search');
+
+let _yts = null;
+function getYts() {
+  if (!_yts) _yts = require('yt-search');
+  return _yts;
+}
 
 /**
  * Extract Spotify ID and type from URL (supports intl-xx, queries, and URIs)
@@ -449,7 +454,7 @@ async function importYouTubePlaylist(url) {
   // 1. Fast Pure-Node.js Playlist Import via yt-search
   if (listMatch && listMatch[1]) {
     try {
-      const pl = await yts({ listId: listMatch[1] });
+      const pl = await getYts()({ listId: listMatch[1] });
       if (pl && Array.isArray(pl.videos) && pl.videos.length > 0) {
         const playlistTitle = pl.title || 'YouTube Playlist';
         const tracks = pl.videos.map(v => formatYtTrackEntry(v, playlistTitle));
@@ -468,7 +473,7 @@ async function importYouTubePlaylist(url) {
   // 2. Fast Pure-Node.js Single Video Import via yt-search
   if (videoMatch && videoMatch[1] && !listMatch) {
     try {
-      const v = await yts({ videoId: videoMatch[1] });
+      const v = await getYts()({ videoId: videoMatch[1] });
       if (v && (v.videoId || v.title)) {
         const track = formatYtTrackEntry(v, v.title);
         return {

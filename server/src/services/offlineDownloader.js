@@ -1,6 +1,6 @@
 const axios = require('axios');
-const https = require('https');
 const { spawn, execSync } = require('child_process');
+const { sharedHttpsAgent: httpsAgent } = require('./httpAgent');
 const {
   getAudioStreamUrl,
   evictStreamCache,
@@ -10,8 +10,6 @@ const {
   patchInitMp4Duration,
   stripStypSidx
 } = require('./stream');
-
-const httpsAgent = new https.Agent({ keepAlive: true, maxSockets: 64 });
 
 let cachedFfmpegAvailable = null;
 
@@ -35,13 +33,33 @@ async function findOfflineStreamUrl(videoId, fallbackQuery, meta = {}, forceFres
   }
 
   // 1. Primary: Unified YouTube Stream Engine (VisionOS InnerTube / self-healing)
+  let cloudBotGated = false;
   try {
     const primaryUrl = await getAudioStreamUrl(videoId, fallbackQuery, true, meta);
     if (primaryUrl) return primaryUrl;
-  } catch (e) {}
+  } catch (e) {
+    if (e?.statusCode === 503 || e?.message === 'YOUTUBE_BOT_GATE') {
+      cloudBotGated = true;
+    }
+  }
+
+  const isVideoId = Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId));
+
+  // Fast cloud path: if datacenter IP is bot-gated by YouTube, skip 5x slow Python yt-dlp spawns
+  // and jump directly to public Invidious mirrors (without re-running doomed VisionOS extraction).
+  if (cloudBotGated) {
+    if (isVideoId && typeof fetchFromInvidious === 'function') {
+      try {
+        const invUrl = await fetchFromInvidious(videoId, { ...meta, _skipVisionOs: true });
+        if (invUrl) return invUrl;
+      } catch (e) {}
+    }
+    const err = new Error('YOUTUBE_BOT_GATE');
+    err.statusCode = 503;
+    throw err;
+  }
 
   // 2. Direct yt-dlp fallback if videoId is a valid 11-char YouTube ID
-  const isVideoId = Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId));
   if (isVideoId && typeof extractYoutubeYtDlp === 'function') {
     try {
       const ytDlpUrl = await extractYoutubeYtDlp(videoId);

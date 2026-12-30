@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, Suspense, lazy, useSyncExternalStore } from 'react';
 import {
   Search,
   Home,
@@ -71,18 +71,97 @@ import {
 import { Sidebar, PlaylistThumb } from './components/Sidebar';
 import { MobileNav } from './components/MobileNav';
 import { PlayerBar } from './components/PlayerBar';
-import { FullscreenPlayer } from './components/FullscreenPlayer';
-import { SyncedLyrics } from './components/SyncedLyrics';
-import { ImportModal } from './components/ImportModal';
-import { QueueModal } from './components/QueueModal';
-import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { TrackRow } from './components/TrackRow';
-import { PlaylistView } from './components/PlaylistView';
-import { AnalyticsView } from './components/AnalyticsView';
-import { OfflineView } from './components/OfflineView';
-import { ServerSettingsModal } from './components/ServerSettingsModal';
 import { isNativeApp } from './services/nativeAudio';
-import { ForegroundService } from '@capawesome-team/capacitor-android-foreground-service';
+
+// Code-split heavy secondary views & modals so initial Home/Search JS bundle stays tiny & instant
+const FullscreenPlayer = lazy(() => import('./components/FullscreenPlayer').then(m => ({ default: m.FullscreenPlayer })));
+const SyncedLyrics = lazy(() => import('./components/SyncedLyrics').then(m => ({ default: m.SyncedLyrics })));
+const ImportModal = lazy(() => import('./components/ImportModal').then(m => ({ default: m.ImportModal })));
+const QueueModal = lazy(() => import('./components/QueueModal').then(m => ({ default: m.QueueModal })));
+const AddToPlaylistModal = lazy(() => import('./components/AddToPlaylistModal').then(m => ({ default: m.AddToPlaylistModal })));
+const PlaylistView = lazy(() => import('./components/PlaylistView').then(m => ({ default: m.PlaylistView })));
+const AnalyticsView = lazy(() => import('./components/AnalyticsView').then(m => ({ default: m.AnalyticsView })));
+const OfflineView = lazy(() => import('./components/OfflineView').then(m => ({ default: m.OfflineView })));
+const ServerSettingsModal = lazy(() => import('./components/ServerSettingsModal').then(m => ({ default: m.ServerSettingsModal })));
+
+const ViewFallback = () => (
+  <div className="flex items-center justify-center py-24 text-[#b3b3b3]">
+    <Loader2 className="w-7 h-7 animate-spin text-spotify-green" />
+  </div>
+);
+
+/**
+ * Isolated leaf subscriber for the Desktop Now Playing Lyrics Preview Card.
+ * Subscribes ONLY to the active lyric index — re-renders ~once every 3-5s instead of 4x/sec!
+ */
+const LyricsPreviewCard = React.memo(function LyricsPreviewCard({
+  lyricsData,
+  subscribeCurrentTime,
+  getCurrentTime,
+  trackTitle,
+  onOpenLyrics
+}) {
+  const getActiveIndex = useCallback(() => {
+    if (!lyricsData?.hasSynced || !Array.isArray(lyricsData.synced) || lyricsData.synced.length === 0) return -2;
+    const t = getCurrentTime ? getCurrentTime() : 0;
+    let idx = -1;
+    for (let i = 0; i < lyricsData.synced.length; i++) {
+      if (t >= lyricsData.synced[i].time) idx = i;
+      else break;
+    }
+    return idx;
+  }, [lyricsData, getCurrentTime]);
+
+  const activeIdx = useSyncExternalStore(subscribeCurrentTime, getActiveIndex, getActiveIndex);
+
+  const lines = useMemo(() => {
+    if (lyricsData?.hasSynced && Array.isArray(lyricsData.synced) && lyricsData.synced.length > 0) {
+      if (activeIdx < 0) {
+        return lyricsData.synced.slice(0, 4).map((l) => ({ text: l.text, isCurrent: false }));
+      }
+      const start = Math.max(0, activeIdx - 1);
+      return lyricsData.synced.slice(start, start + 4).map((l, i) => ({
+        text: l.text,
+        isCurrent: start + i === activeIdx
+      }));
+    }
+    if (lyricsData?.plain?.length > 0) {
+      return lyricsData.plain.slice(0, 4).map((t) => ({ text: t, isCurrent: false }));
+    }
+    return null;
+  }, [lyricsData, activeIdx]);
+
+  return (
+    <div
+      onClick={onOpenLyrics}
+      className="w-full rounded-xl bg-gradient-to-b from-[#6b1169] to-[#4a0c48] p-4 flex flex-col gap-2.5 cursor-pointer hover:brightness-110 transition-all shadow-lg"
+    >
+      <span className="text-xs font-bold text-white/90 text-right">
+        תצוגה מקדימה של מילות השיר
+      </span>
+      {lines && lines.length > 0 ? (
+        <div className="flex flex-col gap-1.5 text-right py-1">
+          {lines.map((line, i) => (
+            <p
+              key={`${line.text}_${i}`}
+              className={`font-extrabold leading-snug transition-colors ${
+                line.isCurrent ? 'text-white text-lg' : 'text-white/50 text-base'
+              }`}
+            >
+              {line.text}
+            </p>
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5 text-right py-2">
+          <p className="text-white font-extrabold text-base">{trackTitle}</p>
+          <p className="text-white/65 font-bold text-sm">לחץ לצפייה במילות השיר המלאות</p>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const BROWSE_CATEGORIES = [
   { title: 'להיטים ישראליים', query: 'להיטים ישראליים עומר אדם נועה קירל פאר טסי', color: 'bg-gradient-to-br from-[#e13300] to-[#9a1f00]', icon: Flame },
@@ -114,6 +193,7 @@ export default function App() {
     if (!isNativeApp) return;
     const startService = async () => {
       try {
+        const { ForegroundService } = await import('@capawesome-team/capacitor-android-foreground-service');
         await ForegroundService.startForegroundService({
           id: 1,
           title: 'SpotiFree',
@@ -491,7 +571,8 @@ export default function App() {
     currentTrack: player.currentTrack,
     isPlaying: player.isPlaying,
     duration: player.duration,
-    currentTime: player.currentTime,
+    getCurrentTime: player.getCurrentTime,
+    subscribeCurrentTime: player.subscribeCurrentTime,
     onPlay: player.play,
     onPause: player.pause,
     onNext: player.nextTrack,
@@ -960,10 +1041,10 @@ export default function App() {
         p.togglePlay();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
-        p.seek(Math.min(p.currentTime + 5, p.duration));
+        p.seek(Math.min(p.getCurrentTime() + 5, p.duration));
       } else if (e.code === 'ArrowLeft') {
         e.preventDefault();
-        p.seek(Math.max(p.currentTime - 5, 0));
+        p.seek(Math.max(p.getCurrentTime() - 5, 0));
       } else if (e.code === 'ArrowUp') {
         e.preventDefault();
         p.setVolume(p.volume + 0.05);
@@ -985,36 +1066,15 @@ export default function App() {
     : null;
 
   const isLikedPlaylist = currentView === 'liked';
-  const isCurrentLiked = likedSongs.some(s => isSameTrack(s, player.currentTrack));
+  const isCurrentLiked = isTrackLiked(player.currentTrack);
 
-  // Find active lyric lines for the Desktop Left Panel preview card (Image 1)
-  const previewLyricsLines = React.useMemo(() => {
-    if (lyricsData?.hasSynced && Array.isArray(lyricsData.synced) && lyricsData.synced.length > 0) {
-      let activeIdx = -1;
-      for (let i = 0; i < lyricsData.synced.length; i++) {
-        if (player.currentTime >= lyricsData.synced[i].time) {
-          activeIdx = i;
-        } else {
-          break;
-        }
-      }
-      if (activeIdx < 0) {
-        return lyricsData.synced.slice(0, 4).map((l) => ({
-          text: l.text,
-          isCurrent: false
-        }));
-      }
-      const start = Math.max(0, activeIdx - 1);
-      return lyricsData.synced.slice(start, start + 4).map((l) => ({
-        text: l.text,
-        isCurrent: l.text === lyricsData.synced[activeIdx]?.text
-      }));
-    }
-    if (lyricsData?.plain?.length > 0) {
-      return lyricsData.plain.slice(0, 4).map((t) => ({ text: t, isCurrent: false }));
-    }
-    return null;
-  }, [lyricsData, player.currentTime]);
+  const likedPlaylistObj = useMemo(() => ({
+    id: 'liked',
+    title: 'שירים שאהבתם',
+    cover: likedSongs[0]?.thumbnail || '',
+    type: 'Favorites',
+    tracks: likedSongs
+  }), [likedSongs]);
 
   return (
     <div className="flex flex-col h-screen h-[100dvh] w-screen overflow-hidden bg-black text-white select-none">
@@ -1594,7 +1654,7 @@ export default function App() {
 
                 {/* Curated Multi-Genre Catalog Shelves (120+ Songs across 6 Shelves) */}
                 {homeFilter !== 'playlists' && catalogSections.length > 0 && catalogSections.map((section) => (
-                  <section key={section.id} className="flex flex-col gap-3">
+                  <section key={section.id} className="cv-shelf flex flex-col gap-3">
                     <div className="flex items-center justify-between">
                       <div>
                         {section.subtitle && (
@@ -1694,7 +1754,7 @@ export default function App() {
 
                 {/* Section 3: תחנות מומלצות ולהיטים חמים (Matches Image 1) */}
                 {homeFilter !== 'playlists' && (
-                  <section className="flex flex-col gap-3">
+                  <section className="cv-shelf flex flex-col gap-3">
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-xs text-[#b3b3b3] mb-0.5">מוזיקה ללא הפסקה על סמך האמנים והשירים האהובים עליכם.</p>
@@ -2326,98 +2386,103 @@ export default function App() {
 
             {/* ==================== VIEW: LIKED SONGS ==================== */}
             {isLikedPlaylist && (
-              <PlaylistView
-                playlist={{
-                  id: 'liked',
-                  title: 'שירים שאהבתם',
-                  cover: likedSongs[0]?.thumbnail || '',
-                  type: 'Favorites',
-                  tracks: likedSongs
-                }}
-                currentTrack={player.currentTrack}
-                isPlaying={player.isPlaying}
-                isLoading={player.isLoading}
-                onPlayTrack={handlePlayTrack}
-                onTogglePlay={player.togglePlay}
-                likedSongs={likedSongs}
-                onToggleLike={handleToggleLike}
-                downloadedIds={downloadedIds}
-                downloadingIds={downloadingIds}
-                queuedDownloadIds={queuedDownloadIds}
-                downloadProgress={downloadProgress}
-                onDownloadTrack={handleDownloadTrack}
-                onDownloadBatch={handleDownloadBatch}
-                onOpenAddToPlaylist={handleOpenAddToPlaylist}
-                shuffleMode={player.shuffleMode}
-                onToggleShuffle={handleToggleShuffle}
-                onPlayShuffled={handlePlayShuffled}
-                onReorderTracks={handleReorderLiked}
-                onBack={() => setCurrentView('home')}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <PlaylistView
+                  playlist={likedPlaylistObj}
+                  currentTrack={player.currentTrack}
+                  isPlaying={player.isPlaying}
+                  isLoading={player.isLoading}
+                  onPlayTrack={handlePlayTrack}
+                  onTogglePlay={player.togglePlay}
+                  likedSongs={likedSongs}
+                  isTrackLiked={isTrackLiked}
+                  onToggleLike={handleToggleLike}
+                  downloadedIds={downloadedIds}
+                  downloadingIds={downloadingIds}
+                  queuedDownloadIds={queuedDownloadIds}
+                  downloadProgress={downloadProgress}
+                  onDownloadTrack={handleDownloadTrack}
+                  onDownloadBatch={handleDownloadBatch}
+                  onOpenAddToPlaylist={handleOpenAddToPlaylist}
+                  shuffleMode={player.shuffleMode}
+                  onToggleShuffle={handleToggleShuffle}
+                  onPlayShuffled={handlePlayShuffled}
+                  onReorderTracks={handleReorderLiked}
+                  onBack={() => setCurrentView('home')}
+                />
+              </Suspense>
             )}
 
             {/* ==================== VIEW: SPECIFIC PLAYLIST ==================== */}
             {currentView === 'playlist' && activePlaylist && (
-              <PlaylistView
-                playlist={activePlaylist}
-                currentTrack={player.currentTrack}
-                isPlaying={player.isPlaying}
-                isLoading={player.isLoading}
-                onPlayTrack={handlePlayTrack}
-                onTogglePlay={player.togglePlay}
-                likedSongs={likedSongs}
-                onToggleLike={handleToggleLike}
-                onDeletePlaylist={handleDeletePlaylist}
-                downloadedIds={downloadedIds}
-                downloadingIds={downloadingIds}
-                queuedDownloadIds={queuedDownloadIds}
-                downloadProgress={downloadProgress}
-                onDownloadTrack={handleDownloadTrack}
-                onDownloadBatch={handleDownloadBatch}
-                onOpenAddToPlaylist={handleOpenAddToPlaylist}
-                onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
-                shuffleMode={player.shuffleMode}
-                onToggleShuffle={handleToggleShuffle}
-                onPlayShuffled={handlePlayShuffled}
-                onReorderTracks={(newTracks) => handleReorderPlaylist(activePlaylist.id, newTracks)}
-                onRenamePlaylist={(newTitle) => handleRenamePlaylist(activePlaylist.id, newTitle)}
-                onBack={() => setCurrentView('home')}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <PlaylistView
+                  playlist={activePlaylist}
+                  currentTrack={player.currentTrack}
+                  isPlaying={player.isPlaying}
+                  isLoading={player.isLoading}
+                  onPlayTrack={handlePlayTrack}
+                  onTogglePlay={player.togglePlay}
+                  likedSongs={likedSongs}
+                  isTrackLiked={isTrackLiked}
+                  onToggleLike={handleToggleLike}
+                  onDeletePlaylist={handleDeletePlaylist}
+                  downloadedIds={downloadedIds}
+                  downloadingIds={downloadingIds}
+                  queuedDownloadIds={queuedDownloadIds}
+                  downloadProgress={downloadProgress}
+                  onDownloadTrack={handleDownloadTrack}
+                  onDownloadBatch={handleDownloadBatch}
+                  onOpenAddToPlaylist={handleOpenAddToPlaylist}
+                  onRemoveTrackFromPlaylist={handleRemoveTrackFromPlaylist}
+                  shuffleMode={player.shuffleMode}
+                  onToggleShuffle={handleToggleShuffle}
+                  onPlayShuffled={handlePlayShuffled}
+                  onReorderTracks={(newTracks) => handleReorderPlaylist(activePlaylist.id, newTracks)}
+                  onRenamePlaylist={(newTitle) => handleRenamePlaylist(activePlaylist.id, newTitle)}
+                  onBack={() => setCurrentView('home')}
+                />
+              </Suspense>
             )}
 
             {/* ==================== VIEW: OFFLINE DOWNLOADS ==================== */}
             {currentView === 'offline' && (
-              <OfflineView
-                currentTrack={player.currentTrack}
-                isPlaying={player.isPlaying}
-                isLoading={player.isLoading}
-                onPlayTrack={handlePlayTrack}
-                onTogglePlay={player.togglePlay}
-                likedSongs={likedSongs}
-                onToggleLike={handleToggleLike}
-                onTrackDeleted={refreshDownloads}
-                shuffleMode={player.shuffleMode}
-                onToggleShuffle={handleToggleShuffle}
-                onPlayShuffled={handlePlayShuffled}
-                downloadedCount={downloadedTracksCount}
-                downloadedIds={downloadedIds}
-                activeDownloads={activeDownloadTracks}
-                queuedDownloadsCount={downloadQueueRef.current.length}
-                downloadProgress={downloadProgress}
-                playlists={playlists}
-                onOpenAddToPlaylist={handleOpenAddToPlaylist}
-                onCreatePlaylistFromOffline={handleCreatePlaylistFromOffline}
-                onSelectPlaylist={(id) => {
-                  setSelectedPlaylistId(id);
-                  setCurrentView('playlist');
-                }}
-                onBack={() => setCurrentView('home')}
-              />
+              <Suspense fallback={<ViewFallback />}>
+                <OfflineView
+                  currentTrack={player.currentTrack}
+                  isPlaying={player.isPlaying}
+                  isLoading={player.isLoading}
+                  onPlayTrack={handlePlayTrack}
+                  onTogglePlay={player.togglePlay}
+                  likedSongs={likedSongs}
+                  isTrackLiked={isTrackLiked}
+                  onToggleLike={handleToggleLike}
+                  onTrackDeleted={refreshDownloads}
+                  shuffleMode={player.shuffleMode}
+                  onToggleShuffle={handleToggleShuffle}
+                  onPlayShuffled={handlePlayShuffled}
+                  downloadedCount={downloadedTracksCount}
+                  downloadedIds={downloadedIds}
+                  activeDownloads={activeDownloadTracks}
+                  queuedDownloadsCount={downloadQueueRef.current.length}
+                  downloadProgress={downloadProgress}
+                  playlists={playlists}
+                  onOpenAddToPlaylist={handleOpenAddToPlaylist}
+                  onCreatePlaylistFromOffline={handleCreatePlaylistFromOffline}
+                  onSelectPlaylist={(id) => {
+                    setSelectedPlaylistId(id);
+                    setCurrentView('playlist');
+                  }}
+                  onBack={() => setCurrentView('home')}
+                />
+              </Suspense>
             )}
 
             {/* ==================== VIEW: ANALYTICS ==================== */}
             {currentView === 'analytics' && (
-              <AnalyticsView />
+              <Suspense fallback={<ViewFallback />}>
+                <AnalyticsView />
+              </Suspense>
             )}
           </div>
         </main>
@@ -2503,34 +2568,14 @@ export default function App() {
               </div>
             </div>
 
-            {/* Purple Live Lyrics Preview Card ("תצוגה מקדימה של מילות השיר" — Exact Match to Image 1!) */}
-            <div
-              onClick={() => setIsLyricsOpen(true)}
-              className="w-full rounded-xl bg-gradient-to-b from-[#6b1169] to-[#4a0c48] p-4 flex flex-col gap-2.5 cursor-pointer hover:brightness-110 transition-all shadow-lg"
-            >
-              <span className="text-xs font-bold text-white/90 text-right">
-                תצוגה מקדימה של מילות השיר
-              </span>
-              {previewLyricsLines && previewLyricsLines.length > 0 ? (
-                <div className="flex flex-col gap-1.5 text-right py-1">
-                  {previewLyricsLines.map((line, i) => (
-                    <p
-                      key={`${line.text}_${i}`}
-                      className={`font-extrabold leading-snug transition-colors ${
-                        line.isCurrent ? 'text-white text-lg' : 'text-white/50 text-base'
-                      }`}
-                    >
-                      {line.text}
-                    </p>
-                  ))}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-1.5 text-right py-2">
-                  <p className="text-white font-extrabold text-base">{player.currentTrack.title}</p>
-                  <p className="text-white/65 font-bold text-sm">לחץ לצפייה במילות השיר המלאות</p>
-                </div>
-              )}
-            </div>
+            {/* Purple Live Lyrics Preview Card (isolated leaf subscriber: 0 App re-renders!) */}
+            <LyricsPreviewCard
+              lyricsData={lyricsData}
+              subscribeCurrentTime={player.subscribeCurrentTime}
+              getCurrentTime={player.getCurrentTime}
+              trackTitle={player.currentTrack.title}
+              onOpenLyrics={() => setIsLyricsOpen(true)}
+            />
 
             {/* Next in Queue / Related Card */}
             {player.queue && player.queue.length > 1 && (
@@ -2573,7 +2618,8 @@ export default function App() {
             currentTrack={player.currentTrack}
             isPlaying={player.isPlaying}
             isLoading={player.isLoading}
-            currentTime={player.currentTime}
+            subscribeCurrentTime={player.subscribeCurrentTime}
+            getCurrentTime={player.getCurrentTime}
             duration={player.duration}
             volume={player.volume}
             isMuted={player.isMuted}
@@ -2615,108 +2661,117 @@ export default function App() {
         </div>
       </div>
 
-      {/* Fullscreen Player */}
-      <FullscreenPlayer
-        isOpen={isFullscreenPlayerOpen}
-        onClose={() => setIsFullscreenPlayerOpen(false)}
-        currentTrack={player.currentTrack}
-        volume={player.volume}
-        isMuted={player.isMuted}
-        onVolumeChange={player.setVolume}
-        onToggleMute={player.toggleMute}
-        onOpenQueue={() => setIsQueueOpen(true)}
-        isPlaying={player.isPlaying}
-        currentTime={player.currentTime}
-        duration={player.duration}
-        onTogglePlay={player.togglePlay}
-        onNext={player.nextTrack}
-        onPrev={player.prevTrack}
-        onSeek={player.seek}
-        isShuffle={player.isShuffle}
-        shuffleMode={player.shuffleMode}
-        onToggleShuffle={handleToggleShuffle}
-        repeatMode={player.repeatMode}
-        onToggleRepeat={player.toggleRepeat}
-        isLiked={isCurrentLiked}
-        onToggleLike={handleToggleLike}
-        isDownloaded={isTrackInIdSet(player.currentTrack, downloadedIds)}
-        isDownloading={
-          isTrackInIdSet(player.currentTrack, downloadingIds) ||
-          isTrackInIdSet(player.currentTrack, queuedDownloadIds)
-        }
-        onDownloadTrack={handleDownloadTrack}
-        onOpenAddToPlaylist={handleOpenAddToPlaylist}
-        onOpenLyrics={() => {
-          setIsFullscreenPlayerOpen(false);
-          setIsLyricsOpen(true);
-        }}
-        previewLyricsLines={previewLyricsLines}
-        queue={player.queue}
-        queueIndex={player.queueIndex}
-        onPlayTrack={handlePlayTrack}
-      />
+      {/* Lazy-Loaded Fullscreen Player & Modals (0 KB in initial bundle, 0 mounts when closed!) */}
+      <Suspense fallback={null}>
+        {isFullscreenPlayerOpen && (
+          <FullscreenPlayer
+            isOpen={isFullscreenPlayerOpen}
+            onClose={() => setIsFullscreenPlayerOpen(false)}
+            currentTrack={player.currentTrack}
+            volume={player.volume}
+            isMuted={player.isMuted}
+            onVolumeChange={player.setVolume}
+            onToggleMute={player.toggleMute}
+            onOpenQueue={() => setIsQueueOpen(true)}
+            isPlaying={player.isPlaying}
+            subscribeCurrentTime={player.subscribeCurrentTime}
+            getCurrentTime={player.getCurrentTime}
+            duration={player.duration}
+            onTogglePlay={player.togglePlay}
+            onNext={player.nextTrack}
+            onPrev={player.prevTrack}
+            onSeek={player.seek}
+            isShuffle={player.isShuffle}
+            shuffleMode={player.shuffleMode}
+            onToggleShuffle={handleToggleShuffle}
+            repeatMode={player.repeatMode}
+            onToggleRepeat={player.toggleRepeat}
+            isLiked={isCurrentLiked}
+            onToggleLike={handleToggleLike}
+            isDownloaded={isTrackInIdSet(player.currentTrack, downloadedIds)}
+            isDownloading={
+              isTrackInIdSet(player.currentTrack, downloadingIds) ||
+              isTrackInIdSet(player.currentTrack, queuedDownloadIds)
+            }
+            onDownloadTrack={handleDownloadTrack}
+            onOpenAddToPlaylist={handleOpenAddToPlaylist}
+            onOpenLyrics={() => {
+              setIsFullscreenPlayerOpen(false);
+              setIsLyricsOpen(true);
+            }}
+            lyricsData={lyricsData}
+            queue={player.queue}
+            queueIndex={player.queueIndex}
+            onPlayTrack={handlePlayTrack}
+          />
+        )}
 
-      {/* Synced Lyrics Modal */}
-      {isLyricsOpen && (
-        <SyncedLyrics
-          lyricsData={lyricsData}
-          currentTime={player.currentTime}
-          duration={player.duration}
-          isPlaying={player.isPlaying}
-          isLoading={player.isLoading}
-          onSeek={player.seek}
-          onTogglePlay={player.togglePlay}
-          onNext={player.nextTrack}
-          onPrev={player.prevTrack}
-          isShuffle={player.isShuffle}
-          shuffleMode={player.shuffleMode}
-          onToggleShuffle={handleToggleShuffle}
-          isLiked={isCurrentLiked}
-          onToggleLike={handleToggleLike}
-          onClose={() => setIsLyricsOpen(false)}
-          currentTrack={player.currentTrack}
-        />
-      )}
+        {isLyricsOpen && (
+          <SyncedLyrics
+            lyricsData={lyricsData}
+            subscribeCurrentTime={player.subscribeCurrentTime}
+            getCurrentTime={player.getCurrentTime}
+            duration={player.duration}
+            isPlaying={player.isPlaying}
+            isLoading={player.isLoading}
+            onSeek={player.seek}
+            onTogglePlay={player.togglePlay}
+            onNext={player.nextTrack}
+            onPrev={player.prevTrack}
+            isShuffle={player.isShuffle}
+            shuffleMode={player.shuffleMode}
+            onToggleShuffle={handleToggleShuffle}
+            isLiked={isCurrentLiked}
+            onToggleLike={handleToggleLike}
+            onClose={() => setIsLyricsOpen(false)}
+            currentTrack={player.currentTrack}
+          />
+        )}
 
-      {/* Playlist Importer & Backup Modal */}
-      <ImportModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        onPlaylistImported={handlePlaylistImported}
-        onLibraryRestored={handleLibraryRestored}
-        showToast={showToast}
-      />
+        {isImportModalOpen && (
+          <ImportModal
+            isOpen={isImportModalOpen}
+            onClose={() => setIsImportModalOpen(false)}
+            onPlaylistImported={handlePlaylistImported}
+            onLibraryRestored={handleLibraryRestored}
+            showToast={showToast}
+          />
+        )}
 
-      {/* Queue Modal */}
-      <QueueModal
-        isOpen={isQueueOpen}
-        onClose={() => setIsQueueOpen(false)}
-        currentTrack={player.currentTrack}
-        queue={player.queue}
-        queueIndex={player.queueIndex}
-        isPlaying={player.isPlaying}
-        onPlayTrack={handlePlayTrack}
-        onRemoveFromQueue={player.removeFromQueue}
-        onMoveInQueue={player.moveInQueue}
-        onClearQueue={player.clearQueue}
-      />
+        {isQueueOpen && (
+          <QueueModal
+            isOpen={isQueueOpen}
+            onClose={() => setIsQueueOpen(false)}
+            currentTrack={player.currentTrack}
+            queue={player.queue}
+            queueIndex={player.queueIndex}
+            isPlaying={player.isPlaying}
+            onPlayTrack={handlePlayTrack}
+            onRemoveFromQueue={player.removeFromQueue}
+            onMoveInQueue={player.moveInQueue}
+            onClearQueue={player.clearQueue}
+          />
+        )}
 
-      {/* Add Track To Playlist Modal */}
-      <AddToPlaylistModal
-        isOpen={!!trackForAddToPlaylist}
-        track={trackForAddToPlaylist}
-        onClose={handleCloseAddToPlaylist}
-        playlists={playlists}
-        onAddToPlaylist={handleAddToPlaylist}
-        onCreatePlaylist={handleCreatePlaylist}
-      />
+        {Boolean(trackForAddToPlaylist) && (
+          <AddToPlaylistModal
+            isOpen={!!trackForAddToPlaylist}
+            track={trackForAddToPlaylist}
+            onClose={handleCloseAddToPlaylist}
+            playlists={playlists}
+            onAddToPlaylist={handleAddToPlaylist}
+            onCreatePlaylist={handleCreatePlaylist}
+          />
+        )}
 
-      {/* Server Settings Modal */}
-      <ServerSettingsModal
-        isOpen={isServerModalOpen}
-        onClose={() => setIsServerModalOpen(false)}
-        showToast={showToast}
-      />
+        {isServerModalOpen && (
+          <ServerSettingsModal
+            isOpen={isServerModalOpen}
+            onClose={() => setIsServerModalOpen(false)}
+            showToast={showToast}
+          />
+        )}
+      </Suspense>
 
       {/* Floating Live Offline Download Progress Pill */}
       {(activeDownloadTracks.length > 0 || queuedDownloadIds.size > 0) && currentView !== 'offline' && (

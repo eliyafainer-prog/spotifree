@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { usePlaybackTime } from '../hooks/useAudioPlayer';
 import {
   ChevronDown,
   Play,
@@ -29,7 +30,8 @@ export function FullscreenPlayer({
   onClose,
   currentTrack,
   isPlaying,
-  currentTime,
+  subscribeCurrentTime,
+  getCurrentTime,
   duration,
   onTogglePlay,
   onNext,
@@ -47,7 +49,7 @@ export function FullscreenPlayer({
   onDownloadTrack,
   onOpenAddToPlaylist,
   onOpenLyrics,
-  previewLyricsLines = [],
+  lyricsData = null,
   queue = [],
   queueIndex = -1,
   onPlayTrack,
@@ -57,6 +59,30 @@ export function FullscreenPlayer({
   onToggleMute,
   onOpenQueue
 }) {
+  const currentTime = usePlaybackTime(subscribeCurrentTime, getCurrentTime);
+
+  const previewLyricsLines = useMemo(() => {
+    if (lyricsData?.hasSynced && Array.isArray(lyricsData.synced) && lyricsData.synced.length > 0) {
+      let activeIdx = -1;
+      for (let i = 0; i < lyricsData.synced.length; i++) {
+        if (currentTime >= lyricsData.synced[i].time) activeIdx = i;
+        else break;
+      }
+      if (activeIdx < 0) {
+        return lyricsData.synced.slice(0, 4).map((l) => ({ text: l.text, isCurrent: false }));
+      }
+      const start = Math.max(0, activeIdx - 1);
+      return lyricsData.synced.slice(start, start + 4).map((l, idx) => ({
+        text: l.text,
+        isCurrent: start + idx === activeIdx
+      }));
+    }
+    if (Array.isArray(lyricsData?.plain) && lyricsData.plain.length > 0) {
+      return lyricsData.plain.filter(Boolean).slice(0, 4).map((text, idx) => ({ text, isCurrent: idx === 0 }));
+    }
+    return [];
+  }, [lyricsData, currentTime]);
+
   if (!isOpen || !currentTrack) return null;
 
   const formatTime = (secs) => {
@@ -76,7 +102,7 @@ export function FullscreenPlayer({
           <img
             src={currentTrack.thumbnail}
             alt=""
-            className="fixed inset-0 w-full h-full object-cover blur-3xl scale-150 opacity-55 saturate-150 pointer-events-none"
+            className="fixed inset-0 w-full h-full object-cover blur-3xl scale-150 opacity-55 saturate-150 pointer-events-none transform-gpu"
           />
           <div className="fixed inset-0 bg-gradient-to-b from-black/30 via-[#121212]/75 to-black pointer-events-none" />
         </>

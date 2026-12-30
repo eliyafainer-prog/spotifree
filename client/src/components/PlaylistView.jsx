@@ -32,6 +32,7 @@ export function PlaylistView({
   onPlayTrack,
   onTogglePlay,
   likedSongs = [],
+  isTrackLiked = null,
   onToggleLike,
   onDeletePlaylist,
   downloadedIds = new Set(),
@@ -494,7 +495,7 @@ export function PlaylistView({
               isPlaying={isPlaying}
               isLoading={isLoading}
               onPlay={(t) => onPlayTrack(t, processedTracks, idx)}
-              isLiked={likedSongs.some(s => isSameTrack(s, track))}
+              isLiked={isTrackLiked ? isTrackLiked(track) : likedSongs.some(s => isSameTrack(s, track))}
               onToggleLike={onToggleLike}
               isDownloaded={isTrackInIdSet(track, downloadedIds)}
               isDownloading={isTrackInIdSet(track, downloadingIds)}

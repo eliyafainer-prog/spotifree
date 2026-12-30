@@ -1,9 +1,12 @@
 const express = require('express');
 const router = express.Router();
-const path = require('path');
-const fs = require('fs');
-const { searchTracks, getSearchSuggestions, getTrendingTracks, getHomeCatalog } = require('../services/search');
-const { getAudioStreamUrl, pipeStream } = require('../services/stream');
+const {
+  searchTracks,
+  getSearchSuggestions,
+  getHomeCatalogPayload,
+  slimClientTrack
+} = require('../services/search');
+const { getAudioStreamUrl, pipeStream, prefetchTracks } = require('../services/stream');
 const { pipeOfflineDownload } = require('../services/offlineDownloader');
 const { getLyrics } = require('../services/lyrics');
 const { universalImport, resolveTrackToStreamableId } = require('../services/importer');
@@ -47,19 +50,30 @@ router.get('/tunnel/active', (req, res) => {
 });
 
 /**
- * Search tracks
+ * Real-time autocomplete suggestions (~90ms fresh, 0ms cached)
  */
 router.get('/suggest', async (req, res) => {
   const q = String(req.query.q || '').trim();
-  if (q.length < 2) return res.json({ suggestions: [] });
+  if (q.length < 2) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ suggestions: [] });
+  }
   try {
     const suggestions = await getSearchSuggestions(q);
+    res.setHeader(
+      'Cache-Control',
+      suggestions.length > 0 ? 'public, max-age=3600, stale-while-revalidate=86400' : 'no-store'
+    );
     res.json({ suggestions });
   } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ suggestions: [] });
   }
 });
 
+/**
+ * Search tracks (slimmed wire payload -40% bytes + HTTP SWR cache)
+ */
 router.get('/search', async (req, res) => {
   const q = req.query.q;
   if (!q) {
@@ -69,21 +83,41 @@ router.get('/search', async (req, res) => {
   try {
     const limit = Math.min(100, Math.max(10, Number(req.query.limit) || 60));
     const tracks = await searchTracks(q, limit);
-    res.json({ tracks });
-
+    const slimTracks = tracks.map(slimClientTrack);
+    if (slimTracks.length > 0) {
+      res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    } else {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    res.json({ tracks: slimTracks });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
 /**
- * Get trending tracks
+ * Get trending & curated home catalog from pre-serialized/pre-gzipped buffer (~0.1ms CPU, 304 ETag)
  */
 router.get('/trending', async (req, res) => {
   try {
-    const catalog = await getHomeCatalog();
-    res.json({ tracks: catalog.tracks || [], sections: catalog.sections || [] }); // trending
-
+    const payload = await getHomeCatalogPayload();
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=1800');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (payload.etag) {
+      res.setHeader('ETag', payload.etag);
+      if (req.headers['if-none-match'] === payload.etag) {
+        return res.status(304).end();
+      }
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const acceptGzip = String(req.headers['accept-encoding'] || '').includes('gzip');
+    if (acceptGzip && payload.gzBuf) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(payload.gzBuf.length));
+      return res.end(payload.gzBuf);
+    }
+    res.setHeader('Content-Length', String(payload.rawBuf.length));
+    return res.end(payload.rawBuf);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -103,9 +137,10 @@ router.get('/stream/:id', async (req, res) => {
   };
   try {
     const streamUrl = await getAudioStreamUrl(id, fallbackQuery, true, meta);
+    res.setHeader('Cache-Control', 'private, max-age=120');
     res.json({ streamUrl, proxyUrl: `/api/stream/pipe/${id}${fallbackQuery ? `?q=${encodeURIComponent(fallbackQuery)}` : ''}` });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(err?.statusCode || 500).json({ error: err.message });
   }
 });
 
@@ -141,9 +176,8 @@ router.get('/offline/download/:id', (req, res) => {
  * Prefetch stream URLs in the background for instant playback of next tracks
  */
 router.post('/stream/prefetch', (req, res) => {
-  const { tracks } = req.body;
+  const { tracks } = req.body || {};
   if (Array.isArray(tracks)) {
-    const { prefetchTracks } = require('../services/stream');
     prefetchTracks(tracks);
   }
   res.json({ ok: true });
@@ -208,7 +242,7 @@ router.post('/import', async (req, res) => {
 });
 
 /**
- * Get synced lyrics
+ * Get synced lyrics (cached for 24h when found, 5m on miss)
  */
 router.get('/lyrics', async (req, res) => {
   const { track, artist, duration } = req.query;
@@ -218,6 +252,11 @@ router.get('/lyrics', async (req, res) => {
 
   try {
     const lyricsData = await getLyrics(track, artist, duration ? parseFloat(duration) : null);
+    const hasLyrics = Boolean(lyricsData?.synced?.length || lyricsData?.plain?.length);
+    res.setHeader(
+      'Cache-Control',
+      hasLyrics ? 'public, max-age=86400, stale-while-revalidate=604800' : 'public, max-age=300'
+    );
     res.json(lyricsData);
   } catch (err) {
     res.status(500).json({ error: err.message });

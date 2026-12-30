@@ -1,4 +1,5 @@
 import React, { useMemo } from 'react';
+import { usePlaybackTime } from '../hooks/useAudioPlayer';
 import {
   Play,
   Pause,
@@ -45,11 +46,62 @@ function getTrackAccentColor(track) {
   return MINI_PLAYER_PALETTE[Math.abs(hash) % MINI_PLAYER_PALETTE.length];
 }
 
-export function PlayerBar({
+function formatTime(secs) {
+  if (!secs || isNaN(secs) || !isFinite(secs) || secs < 0) return '0:00';
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+/** Leaf subscriber: updates GPU scaleX transform at 4Hz without re-rendering PlayerBar or App */
+const MobileProgressLine = React.memo(function MobileProgressLine({ subscribeCurrentTime, getCurrentTime, duration }) {
+  const currentTime = usePlaybackTime(subscribeCurrentTime, getCurrentTime);
+  const ratio = duration > 0 ? Math.min(1, Math.max(0, currentTime / duration)) : 0;
+  return (
+    <div className="absolute bottom-0 left-2 right-2 h-[2px] bg-white/25 rounded-full overflow-hidden z-10" dir="ltr">
+      <div
+        className="w-full h-full bg-white rounded-full will-change-transform origin-left"
+        style={{ transform: `scaleX(${ratio})` }}
+      />
+    </div>
+  );
+});
+
+/** Leaf subscriber: only the scrubber & timestamp text re-render at 4Hz during playback */
+const DesktopScrubber = React.memo(function DesktopScrubber({ subscribeCurrentTime, getCurrentTime, duration, onSeek }) {
+  const currentTime = usePlaybackTime(subscribeCurrentTime, getCurrentTime);
+  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  return (
+    <div className="flex items-center gap-2 w-full group">
+      <span className="text-[11px] text-[#b3b3b3] font-normal w-9 text-right tabular-nums">
+        {formatTime(currentTime)}
+      </span>
+      <input
+        type="range"
+        min="0"
+        max={duration || 100}
+        step="0.1"
+        value={currentTime}
+        onChange={(e) => onSeek(parseFloat(e.target.value))}
+        style={{
+          '--slider-pct': `${progressPercent}%`,
+          background: `linear-gradient(to right, #ffffff ${progressPercent}%, rgba(255, 255, 255, 0.25) ${progressPercent}%)`
+        }}
+        className="spotify-slider flex-1"
+      />
+      <span className="text-[11px] text-[#b3b3b3] font-normal w-9 text-left tabular-nums">
+        {formatTime(duration)}
+      </span>
+    </div>
+  );
+});
+
+export const PlayerBar = React.memo(function PlayerBar({
   currentTrack,
   isPlaying,
   isLoading = false,
-  currentTime,
+  subscribeCurrentTime,
+  getCurrentTime,
   duration,
   volume,
   isMuted,
@@ -80,14 +132,6 @@ export function PlayerBar({
 
   if (!currentTrack) return null;
 
-  const formatTime = (secs) => {
-    if (!secs || isNaN(secs) || !isFinite(secs) || secs < 0) return '0:00';
-    const m = Math.floor(secs / 60);
-    const s = Math.floor(secs % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
-
-  const progressPercent = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const currentVolume = isMuted ? 0 : volume;
   const volumePercent = Math.min(100, Math.max(0, currentVolume * 100));
 
@@ -106,7 +150,7 @@ export function PlayerBar({
             <img
               src={currentTrack.thumbnail}
               alt=""
-              className="absolute inset-0 w-full h-full object-cover blur-2xl scale-150 opacity-35 saturate-150 pointer-events-none"
+              className="absolute inset-0 w-full h-full object-cover blur-2xl scale-150 opacity-35 saturate-150 pointer-events-none transform-gpu"
             />
             <div className="absolute inset-0 bg-black/35 pointer-events-none" />
           </>
@@ -190,13 +234,12 @@ export function PlayerBar({
           </button>
         </div>
 
-        {/* Bottom Thin Progress Line inside Floating Pill */}
-        <div className="absolute bottom-0 left-2 right-2 h-[2px] bg-white/25 rounded-full overflow-hidden z-10" dir="ltr">
-          <div
-            className="h-full bg-white rounded-full transition-all duration-150"
-            style={{ width: `${progressPercent}%` }}
-          />
-        </div>
+        {/* Bottom Thin Progress Line inside Floating Pill (GPU compositor scaleX) */}
+        <MobileProgressLine
+          subscribeCurrentTime={subscribeCurrentTime}
+          getCurrentTime={getCurrentTime}
+          duration={duration}
+        />
       </div>
 
       {/* ==================== DESKTOP BOTTOM BAR (Exact Match to Image 1) ==================== */}
@@ -344,28 +387,13 @@ export function PlayerBar({
             </button>
           </div>
 
-          {/* Time Scrubber */}
-          <div className="flex items-center gap-2 w-full group">
-            <span className="text-[11px] text-[#b3b3b3] font-normal w-9 text-right tabular-nums">
-              {formatTime(currentTime)}
-            </span>
-            <input
-              type="range"
-              min="0"
-              max={duration || 100}
-              step="0.1"
-              value={currentTime}
-              onChange={(e) => onSeek(parseFloat(e.target.value))}
-              style={{
-                '--slider-pct': `${progressPercent}%`,
-                background: `linear-gradient(to right, #ffffff ${progressPercent}%, rgba(255, 255, 255, 0.25) ${progressPercent}%)`
-              }}
-              className="spotify-slider flex-1"
-            />
-            <span className="text-[11px] text-[#b3b3b3] font-normal w-9 text-left tabular-nums">
-              {formatTime(duration)}
-            </span>
-          </div>
+          {/* Time Scrubber (isolated 4Hz leaf subscriber) */}
+          <DesktopScrubber
+            subscribeCurrentTime={subscribeCurrentTime}
+            getCurrentTime={getCurrentTime}
+            duration={duration}
+            onSeek={onSeek}
+          />
         </div>
 
         {/* Left side (RTL): Lyrics, Now Playing Panel Toggle, Volume & Fullscreen (LTR) */}
@@ -432,4 +460,4 @@ export function PlayerBar({
       </div>
     </>
   );
-}
+});

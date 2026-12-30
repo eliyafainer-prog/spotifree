@@ -75,7 +75,7 @@ export const TrackRow = React.memo(function TrackRow({
         onDragStart={(e) => onDragStart && onDragStart(e, index)}
         onDragOver={(e) => onDragOver && onDragOver(e, index)}
         onDrop={(e) => onDrop && onDrop(e, index)}
-        className={`group flex items-center justify-between gap-3 px-2 sm:px-4 py-2 rounded-md transition-colors select-none ${
+        className={`cv-track-row group flex items-center justify-between gap-3 px-2 sm:px-4 py-2 rounded-md transition-colors select-none ${
           isReorderMode
             ? 'cursor-grab active:cursor-grabbing bg-white/[0.03] border border-white/10'
             : 'cursor-pointer active:bg-white/10 sm:hover:bg-white/[0.08]'
